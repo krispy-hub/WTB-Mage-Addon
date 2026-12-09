@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: WTB Mage
+## Notes: Popup confirmation to invite players who say WTB port in chat.
+## Author: Kristyl
+## Version: 0.1.0
+## SavedVariables: WTBMageDB
+
+Core.lua
