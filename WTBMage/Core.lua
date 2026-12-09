@@ -1,6 +1,6 @@
 local ADDON_NAME, WTB = ...
 
-WTB.version = "0.4.0"
+WTB.version = "0.5.0"
 WTB.debug = false
 WTB.lastChat = nil -- diagnostics: last whisper/request the addon saw
 WTB.POPUP_TIMEOUT = 20 -- seconds before an unanswered popup moves on
@@ -100,6 +100,24 @@ function WTB.FormatMoney(copper)
     if silver > 0 then table.insert(parts, silver .. "s") end
     if coins > 0 then table.insert(parts, coins .. "c") end
     return sign .. table.concat(parts, " ")
+end
+
+-- Same amount with coin icons, for display in the window and log.
+-- Always shows gold, silver, and copper so the columns line up.
+function WTB.FormatMoneyIcons(copper)
+    copper = math.floor(tonumber(copper) or 0)
+    local sign = ""
+    if copper < 0 then
+        sign = "-"
+        copper = -copper
+    end
+    local gold = math.floor(copper / 10000)
+    local silver = math.floor((copper % 10000) / 100)
+    local coins = copper % 100
+    return sign
+        .. gold .. "|TInterface\\MoneyFrame\\UI-GoldIcon:13:13|t "
+        .. silver .. "|TInterface\\MoneyFrame\\UI-SilverIcon:13:13|t "
+        .. coins .. "|TInterface\\MoneyFrame\\UI-CopperIcon:13:13|t"
 end
 
 -- Accepts "1g", "18s", "1g 50s", "1800c", or a plain number meaning silver.
@@ -242,39 +260,36 @@ local function FindDestination(message)
 end
 
 -- Returns "portal", "consumable", or nil.
--- A request needs a service word (port, portal, water, food, conjured,
--- bread) plus buying intent: wtb, buying, lf, looking, need, anyone, any,
--- pst, please, pls, paying, pay, tip, or tipping. "Port to <city>" counts
--- on its own. Sellers advertising with wts or selling never trigger it.
-local INTENT_WORDS = {
-    "wtb", "buying", "lf", "looking", "need", "anyone", "any",
-    "pst", "please", "pls", "paying", "pay", "tip", "tipping",
+-- Buyer combinations only, for example: wtb port, wtb tb, lf tb port,
+-- lf uc port, wtb org, need port, looking for a portal, wtb water.
+-- Buyer intent is wtb, lf, need, looking, or buying, plus a service word
+-- (port, portal, water, food, conjured, bread) or a destination city.
+-- Other mages advertising ports have no buyer intent, and seller words
+-- (wts, selling, available, offering) never trigger it.
+local BUYER_WORDS = { "wtb", "lf", "need", "looking", "buying" }
+local SELLER_WORDS = { "wts", "selling", "sell", "available", "offering" }
+local DESTINATION_WORDS = {
+    "org", "orgrimmar", "tb", "uc", "undercity", "thunder", "bluff",
+    "sw", "stormwind", "ironforge", "darnassus", "darn", "exodar",
+    "silvermoon", "shattrath", "shatt", "dalaran", "dal",
 }
 
 local function ClassifyRequest(message)
     local text = Normalize(message)
-    local isSeller = HasWord(text, { "wts", "selling" })
-        and not HasWord(text, { "wtb", "buying" })
-    if isSeller then return nil end
+    if not HasWord(text, BUYER_WORDS) then return nil end
+    if HasWord(text, SELLER_WORDS) and not HasWord(text, { "wtb", "buying" }) then
+        return nil
+    end
 
     local wantsPort = HasWord(text, { "port", "ports", "portal", "portals" })
-    local wantsConsumable = HasWord(text, { "water", "food", "conjured", "bread" })
-    if not wantsPort and not wantsConsumable then return nil end
-
-    local hasIntent = HasWord(text, INTENT_WORDS)
-    if wantsPort and not hasIntent then
-        -- "port to org", "mage port", and similar bare requests
-        if string.find(text, " port to ", 1, true)
-            or string.find(text, " portal to ", 1, true)
-            or string.find(text, " mage port ", 1, true)
-            or string.find(text, " mage portal ", 1, true) then
-            hasIntent = true
-        end
-    end
-    if not hasIntent then return nil end
-
+        or HasWord(text, DESTINATION_WORDS)
+        or string.find(text, " to if ", 1, true) ~= nil
     if wantsPort then return "portal" end
-    return "consumable"
+
+    if HasWord(text, { "water", "food", "conjured", "bread" }) then
+        return "consumable"
+    end
+    return nil
 end
 WTB.ClassifyRequest = ClassifyRequest
 
@@ -305,6 +320,15 @@ local function GuessLocation(event, channelName, author)
         local clean = string.gsub(channelName, "^%d+%.%s*", "")
         local channel, zone = string.match(clean, "^(.-)%s*%-%s*(.+)$")
         if channel and zone then
+            -- Trade channels are named by language, for example
+            -- "Trade - English", which says nothing about their city.
+            local languages = {
+                english = true, german = true, french = true, spanish = true,
+                russian = true, portuguese = true, italian = true, korean = true,
+            }
+            if languages[string.lower(zone)] then
+                return "Unknown city (" .. channel .. ")"
+            end
             return zone .. " (" .. channel .. ")"
         end
         return clean
@@ -313,6 +337,77 @@ local function GuessLocation(event, channelName, author)
     if guildZone then return guildZone end
     if event == "CHAT_MSG_WHISPER" then return "Unknown (Whisper)" end
     return "Unknown"
+end
+
+-- /who lookup for the popup location. Addons cannot send /who from a chat
+-- event, so this runs from the popup Who button click, which is a real
+-- user action. The result updates the popup location when it arrives.
+local pendingWho = nil
+
+function WTB.RequestWho(name)
+    if not name then return end
+    pendingWho = WTB.ShortName(name)
+    local sent = false
+    if C_FriendList and C_FriendList.SetWhoToUi then
+        pcall(C_FriendList.SetWhoToUi, true)
+    elseif SetWhoToUI then
+        pcall(SetWhoToUI, true)
+    end
+    if C_FriendList and C_FriendList.SendWho then
+        sent = pcall(C_FriendList.SendWho, pendingWho)
+    elseif SendWho then
+        sent = pcall(SendWho, pendingWho)
+    end
+    if not sent then
+        WTB.Print("Could not send /who automatically. Type /who " .. pendingWho .. " to check.")
+        pendingWho = nil
+    end
+end
+
+local function HandleWhoUpdate()
+    if C_FriendList and C_FriendList.SetWhoToUi then
+        pcall(C_FriendList.SetWhoToUi, false)
+    elseif SetWhoToUI then
+        pcall(SetWhoToUI, false)
+    end
+    if not pendingWho then return end
+
+    local count = 0
+    if C_FriendList and C_FriendList.GetNumWhoResults then
+        count = C_FriendList.GetNumWhoResults() or 0
+    elseif GetNumWhoResults then
+        count = GetNumWhoResults() or 0
+    end
+
+    for i = 1, count do
+        local name, zone
+        if C_FriendList and C_FriendList.GetWhoInfo then
+            local info = C_FriendList.GetWhoInfo(i)
+            if type(info) == "table" then
+                name = info.fullName or info.name
+                zone = info.zone or info.area
+            end
+        end
+        if not name and GetWhoInfo then
+            local whoName, _, _, _, _, whoZone = GetWhoInfo(i)
+            name, zone = whoName, whoZone
+        end
+        if name and zone and not WTB.IsSecret(name) and not WTB.IsSecret(zone) then
+            local first = string.match(WTB.ShortName(name), "^(%S+)")
+            local wantedFirst = string.match(pendingWho, "^(%S+)")
+            if first and wantedFirst and string.lower(first) == string.lower(wantedFirst) then
+                if WTB.current then
+                    WTB.current.location = zone
+                    if WTB.UI and WTB.UI.RefreshPopupLocation then
+                        WTB.UI.RefreshPopupLocation()
+                    end
+                end
+                pendingWho = nil
+                return
+            end
+        end
+    end
+    pendingWho = nil
 end
 
 function WTB.ShowNext()
@@ -351,10 +446,9 @@ end
 
 function WTB.Announce()
     local totals = WTB.Totals()
-    local message = "WTB Mage earnings: " .. WTB.FormatMoney(totals.gross)
-        .. " total (" .. WTB.FormatMoney(totals.portals) .. " portals, "
-        .. WTB.FormatMoney(totals.consumables) .. " consumables), "
-        .. WTB.FormatMoney(totals.net) .. " net after rune expenses."
+    local message = "WTB Mage: " .. WTB.FormatMoney(totals.net)
+        .. " net profit (" .. WTB.FormatMoney(totals.portals) .. " from portals, "
+        .. WTB.FormatMoney(totals.consumables) .. " from consumables)"
     local channel = WTB.db.announceChannel or "Say"
 
     if channel == "Say" then
@@ -663,6 +757,7 @@ local events = {
     "TRADE_MONEY_CHANGED", "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED",
     "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_SUCCEEDED",
     "MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE",
+    "WHO_LIST_UPDATE",
 }
 for _, event in ipairs(events) do
     frame:RegisterEvent(event)
@@ -690,6 +785,11 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, _, _, _, _
 
     if string.sub(event, 1, 9) == "CHAT_MSG_" then
         HandleChat(event, arg1, arg2, arg4, arg12)
+        return
+    end
+
+    if event == "WHO_LIST_UPDATE" then
+        HandleWhoUpdate()
         return
     end
 

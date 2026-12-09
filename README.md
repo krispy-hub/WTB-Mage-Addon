@@ -6,16 +6,19 @@ A WoW Forever addon for Mages selling portals and conjured water/food.
 
 When someone in a monitored chat asks for a port or consumables, a simple
 popup appears for 20 seconds with just their name, their location when it can
-be known, for example Orgrimmar (Trade), Orgrimmar (General), your zone for
+be known, for example Orgrimmar (General), your zone for
 Say/Yell, guild roster zone for guildmates, otherwise Unknown (Whisper), and what they
 said. Click **Invite** to invite them or **Dismiss** to skip them. Extra
 requests queue up and show one at a time. The popup alert sound plays the
 ready-check sound when a popup appears; it can be turned off in Settings.
 
-A request needs a service word (port, portal, water, food, conjured, or
-bread) plus buying intent: wtb, buying, lf, looking, need, anyone, any, pst,
-please, pls, paying, pay, tip, or tipping. "Port to Orgrimmar" and "mage port"
-count on their own. Sellers advertising with wts or selling never trigger it.
+Buyer combinations only, for example wtb port, wtb tb, lf tb port, lf uc
+port, wtb org, need port, looking for a portal, or wtb water. Buyer intent
+is wtb, lf, need, looking, or buying, plus a service word (port, portal,
+water, food, conjured, bread) or a destination city. Other mages advertising
+ports have no buyer intent, and seller words (wts, selling, available,
+offering) never trigger it. The popup has a Who button: clicking it runs a
+/who lookup and replaces the location with their actual zone.
 
 ## Main window
 

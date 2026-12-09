@@ -411,11 +411,11 @@ end
 function UI.RefreshMain()
     if not mainFrame or not WTB.db then return end
     local totals = WTB.Totals()
-    controls.net:SetText(WTB.FormatMoney(totals.net))
-    controls.gross:SetText(WTB.FormatMoney(totals.gross))
-    controls.portals:SetText(WTB.FormatMoney(totals.portals))
-    controls.consumables:SetText(WTB.FormatMoney(totals.consumables))
-    controls.expenses:SetText(WTB.FormatMoney(totals.expenses))
+    controls.net:SetText(WTB.FormatMoneyIcons(totals.net))
+    controls.gross:SetText(WTB.FormatMoneyIcons(totals.gross))
+    controls.portals:SetText(WTB.FormatMoneyIcons(totals.portals))
+    controls.consumables:SetText(WTB.FormatMoneyIcons(totals.consumables))
+    controls.expenses:SetText(WTB.FormatMoneyIcons(totals.expenses))
     if UIDropDownMenu_SetText and controls.announceDropdown then
         UIDropDownMenu_SetText(controls.announceDropdown, WTB.db.announceChannel or "Say")
     end
@@ -458,7 +458,7 @@ function UI.RefreshLog()
         local amount = ""
         if entry.amount and entry.amount > 0 then
             local sign = entry.kind == "expense" and "-" or "+"
-            amount = "  " .. sign .. WTB.FormatMoney(entry.amount)
+            amount = "  " .. sign .. WTB.FormatMoneyIcons(entry.amount)
         end
         local who = entry.player and ("  " .. WTB.ShortName(entry.player)) or ""
         local detail = entry.detail and entry.detail ~= "" and ("  " .. entry.detail) or ""
@@ -491,7 +491,7 @@ end
 local function BuildPopup()
     if popup then return popup end
     local frame = CreateFrame("Frame", "WTBMagePopup", UIParent)
-    frame:SetSize(340, 200)
+    frame:SetSize(320, 175)
     frame:SetFrameStrata("FULLSCREEN_DIALOG")
     AddBackground(frame, COLORS.bg)
     AddBorder(frame, COLORS.gold)
@@ -501,20 +501,20 @@ local function BuildPopup()
     end
 
     local name = CreateLabel(frame, "", "GameFontNormalLarge")
-    name:SetPoint("TOP", frame, "TOP", 0, -20)
-    name:SetWidth(310)
+    name:SetPoint("TOP", frame, "TOP", 0, -16)
+    name:SetWidth(290)
     name:SetJustifyH("CENTER")
     frame.nameText = name
 
     local location = CreateLabel(frame, "", "GameFontHighlight")
     location:SetPoint("TOP", name, "BOTTOM", 0, -8)
-    location:SetWidth(310)
+    location:SetWidth(290)
     location:SetJustifyH("CENTER")
     frame.locationText = location
 
     local message = CreateLabel(frame, "", "GameFontHighlightSmall")
     message:SetPoint("TOP", location, "BOTTOM", 0, -10)
-    message:SetWidth(300)
+    message:SetWidth(280)
     message:SetJustifyH("CENTER")
     frame.messageText = message
 
@@ -522,9 +522,9 @@ local function BuildPopup()
     -- which the game allows, unlike an invite sent from a chat event.
     local inviteButton = CreateFrame("Button", "WTBMageInviteButton", frame,
         "SecureActionButtonTemplate, UIPanelButtonTemplate")
-    inviteButton:SetSize(130, 30)
+    inviteButton:SetSize(104, 28)
     inviteButton:SetText("Invite")
-    inviteButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 24, 34)
+    inviteButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, 30)
     inviteButton:RegisterForClicks("AnyUp", "AnyDown")
     inviteButton:SetAttribute("type", "macro")
     inviteButton:SetScript("PostClick", function()
@@ -534,18 +534,24 @@ local function BuildPopup()
     end)
     frame.inviteButton = inviteButton
 
-    local dismissButton = CreateButton(frame, "Dismiss", 130, 30)
-    dismissButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -24, 34)
+    local whoButton = CreateButton(frame, "Who", 64, 28)
+    whoButton:SetPoint("BOTTOM", frame, "BOTTOM", 0, 30)
+    whoButton:SetScript("OnClick", function()
+        if WTB.current then WTB.RequestWho(WTB.current.name) end
+    end)
+
+    local dismissButton = CreateButton(frame, "Dismiss", 104, 28)
+    dismissButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, 30)
     dismissButton:SetScript("OnClick", function()
         WTB.FinishCurrent()
     end)
 
     local timer = CreateLabel(frame, "", "GameFontDisableSmall")
-    timer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, 12)
+    timer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, 10)
     frame.timerText = timer
 
     local queueText = CreateLabel(frame, "", "GameFontDisableSmall")
-    queueText:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, 12)
+    queueText:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, 10)
     queueText:SetJustifyH("RIGHT")
     frame.queueText = queueText
 
@@ -563,6 +569,11 @@ local function BuildPopup()
     frame:Hide()
     popup = frame
     return frame
+end
+
+function UI.RefreshPopupLocation()
+    if not popup or not WTB.current then return end
+    popup.locationText:SetText(WTB.current.location or "Unknown location")
 end
 
 function UI.RefreshPopupQueue()
