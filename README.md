@@ -6,8 +6,8 @@ A WoW Forever addon for Mages selling portals and conjured water/food.
 
 When someone in a monitored chat asks for a port or consumables, a simple
 popup appears for 20 seconds with just their name, their location when it can
-be known (nearby for Say/Yell, the zone for General chat, in a city for Trade
-chat, guild roster zone for guildmates, otherwise Unknown), and what they
+be known, for example Orgrimmar (Trade), Orgrimmar (General), your zone for
+Say/Yell, guild roster zone for guildmates, otherwise Unknown (Whisper), and what they
 said. Click **Invite** to invite them or **Dismiss** to skip them. Extra
 requests queue up and show one at a time. The popup alert sound plays the
 ready-check sound when a popup appears; it can be turned off in Settings.
@@ -36,6 +36,10 @@ Reset totals.
 
 Auto-invite works whenever its own toggle is on, even if the Whisper channel
 toggle is off. When the keyword is `inv`, a whispered "invite" counts too.
+The game blocks addons from sending an invite straight from a whisper event,
+so the keyword brings the invite popup up immediately and one click on Invite
+sends it. The Overview tab shows monitoring, class, auto-invite state, and
+the last whisper or request the addon saw, with what it did about it.
 
 ## How sales are recorded
 

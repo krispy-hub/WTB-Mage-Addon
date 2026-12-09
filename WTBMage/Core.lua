@@ -1,7 +1,8 @@
 local ADDON_NAME, WTB = ...
 
-WTB.version = "0.3.0"
+WTB.version = "0.4.0"
 WTB.debug = false
+WTB.lastChat = nil -- diagnostics: last whisper/request the addon saw
 WTB.POPUP_TIMEOUT = 20 -- seconds before an unanswered popup moves on
 local DEDUPE_WINDOW = 60 -- seconds before the same player can pop up again
 local RUNE_OF_PORTALS_ID = 17032
@@ -59,14 +60,27 @@ function WTB.Print(message)
     print("|cff69ccf0WTB Mage|r: " .. tostring(message))
 end
 
-function WTB.IsMage()
-    local _, classFile = UnitClass("player")
-    return classFile == "MAGE"
+function WTB.IsSecret(value)
+    return issecretvalue and issecretvalue(value) or false
 end
 
+function WTB.PlayerClass()
+    local localized, classFile, classID = UnitClass("player")
+    if WTB.IsSecret(classFile) then classFile = nil end
+    if WTB.IsSecret(localized) then localized = nil end
+    return localized, classFile, classID
+end
+
+function WTB.IsMage()
+    local localized, classFile, classID = WTB.PlayerClass()
+    return classFile == "MAGE" or localized == "Mage" or classID == 8
+end
+
+-- WoW Forever names are First Surname, sometimes written First-Surname.
+-- Preserve both parts; invites need the full name.
 function WTB.ShortName(name)
-    if not name then return "Unknown" end
-    return (string.gsub(name, "%-.*$", ""))
+    if not name or WTB.IsSecret(name) then return "Unknown" end
+    return (string.gsub(name, "%-", " "))
 end
 
 -- Money helpers. All amounts are stored in copper.
@@ -278,24 +292,26 @@ local function GuildZoneFor(name)
 end
 
 -- Best location we can know without an automated /who, which the client
--- does not allow addons to send. The popup has a Who button for the rest.
+-- does not allow addons to send. Channel names carry the city or zone,
+-- for example "Trade - Orgrimmar" becomes "Orgrimmar (Trade)".
 local function GuessLocation(event, channelName, author)
     if event == "CHAT_MSG_SAY" or event == "CHAT_MSG_YELL" then
-        return "Nearby (heard in " .. (event == "CHAT_MSG_SAY" and "Say" or "Yell") .. ")"
+        local zone = (GetRealZoneText and GetRealZoneText())
+            or (GetZoneText and GetZoneText()) or "Nearby"
+        if WTB.IsSecret(zone) then zone = "Nearby" end
+        return zone .. " (" .. (event == "CHAT_MSG_SAY" and "Say" or "Yell") .. ")"
     end
-    if event == "CHAT_MSG_CHANNEL" and channelName then
-        local zone = string.match(channelName, "%-%s*(.+)$")
-        local lower = string.lower(channelName)
-        if string.find(lower, "general", 1, true) and zone then
-            return zone
+    if event == "CHAT_MSG_CHANNEL" and channelName and not WTB.IsSecret(channelName) then
+        local clean = string.gsub(channelName, "^%d+%.%s*", "")
+        local channel, zone = string.match(clean, "^(.-)%s*%-%s*(.+)$")
+        if channel and zone then
+            return zone .. " (" .. channel .. ")"
         end
-        if string.find(lower, "trade", 1, true) then
-            return "In a city (Trade chat)"
-        end
-        if zone then return zone end
+        return clean
     end
     local guildZone = GuildZoneFor(author)
     if guildZone then return guildZone end
+    if event == "CHAT_MSG_WHISPER" then return "Unknown (Whisper)" end
     return "Unknown"
 end
 
@@ -324,7 +340,11 @@ function WTB.QueueRequest(request, force)
     end
     if WTB.current and WTB.current.name == request.name then return end
     recent[request.name] = now
-    table.insert(WTB.queue, request)
+    if request.priority then
+        table.insert(WTB.queue, 1, request)
+    else
+        table.insert(WTB.queue, request)
+    end
     WTB.ShowNext()
     if WTB.UI and WTB.UI.RefreshPopupQueue then WTB.UI.RefreshPopupQueue() end
 end
@@ -537,16 +557,38 @@ local function ChannelKeyFor(event, channelName)
     return "other", label
 end
 
-local function DebugChat(reason, event, message, author)
-    if not WTB.debug then return end
-    WTB.Print("debug [" .. reason .. "] " .. tostring(event) .. " "
-        .. WTB.ShortName(author) .. ": " .. tostring(message))
+local function NoteChat(result, event, message, author)
+    WTB.lastChat = {
+        result = result,
+        event = event,
+        message = message,
+        author = author,
+        time = time(),
+    }
+    if WTB.debug then
+        WTB.Print("debug [" .. result .. "] " .. tostring(event) .. " "
+            .. WTB.ShortName(author) .. ": " .. tostring(message))
+    end
+    if WTB.UI and WTB.UI.RefreshMain then WTB.UI.RefreshMain() end
 end
 
 local function HandleChat(event, message, author, channelName, authorGUID)
     if not WTB.db then return end
-    if authorGUID and UnitGUID and authorGUID == UnitGUID("player") then return end
-    if author and WTB.ShortName(author) == UnitName("player") then return end
+    -- In instances and other restricted areas chat arrives as secret
+    -- values addons cannot read. Note it and stay silent there.
+    if WTB.IsSecret(message) or WTB.IsSecret(author) then
+        NoteChat("chat is secret here (instance or lockdown), cannot read it", event, "", "")
+        return
+    end
+    if not message or not author then return end
+    if authorGUID and not WTB.IsSecret(authorGUID) and UnitGUID
+        and not WTB.IsSecret(UnitGUID("player"))
+        and authorGUID == UnitGUID("player") then return end
+    local playerName = UnitName and UnitName("player")
+    if playerName and not WTB.IsSecret(playerName) then
+        local authorFirst = string.match(WTB.ShortName(author), "^(%S+)")
+        if authorFirst and authorFirst == playerName then return end
+    end
 
     local key, label = ChannelKeyFor(event, channelName)
     local requestType = ClassifyRequest(message)
@@ -555,18 +597,15 @@ local function HandleChat(event, message, author, channelName, authorGUID)
         or HasWord(Normalize(message), { "port", "ports", "portal", "portals", "water", "food" })
 
     if not WTB.db.enabled then
-        if interesting then DebugChat("monitoring off", event, message, author) end
-        return
-    end
-    if not WTB.IsMage() then
-        if interesting then DebugChat("not a mage", event, message, author) end
+        if interesting then NoteChat("monitoring off", event, message, author) end
         return
     end
 
-    -- Auto-invite on a whispered keyword, for example "inv". This is
-    -- separate from the whisper channel toggle, so it works whenever the
-    -- auto-invite toggle itself is on. "invite" also counts when the
-    -- keyword is "inv".
+    -- Auto-invite on a whispered keyword, for example "inv". The game
+    -- blocks addons from sending an invite straight from a whisper event,
+    -- so this puts the invite popup up immediately at the front of the
+    -- queue and one click on Invite sends it. Separate from the whisper
+    -- channel toggle. "invite" also counts when the keyword is "inv".
     if event == "CHAT_MSG_WHISPER" and WTB.db.autoInvite then
         local keyword = Normalize(WTB.db.autoInviteKeyword or "")
         keyword = string.gsub(keyword, "^%s*(.-)%s*$", "%1")
@@ -575,29 +614,33 @@ local function HandleChat(event, message, author, channelName, authorGUID)
             and (string.find(text, " " .. keyword .. " ", 1, true)
                 or (keyword == "inv" and string.find(text, " invite ", 1, true)))
         if matched then
-            DebugChat("auto-invite keyword matched", event, message, author)
-            if WTB.InvitePlayer(author) then
-                WTB.Print("Auto-invited " .. WTB.ShortName(author) .. " (whispered \""
-                    .. WTB.db.autoInviteKeyword .. "\").")
-            end
+            NoteChat("auto-invite keyword matched, popup shown", event, message, author)
+            WTB.QueueRequest({
+                name = author,
+                message = message,
+                channel = label,
+                requestType = "portal",
+                location = GuessLocation(event, channelName, author),
+                priority = true,
+            }, true)
             return
-        elseif WTB.debug then
-            DebugChat("whisper, keyword \"" .. keyword .. "\" not matched", event, message, author)
+        elseif interesting then
+            NoteChat("whisper seen, keyword \"" .. keyword .. "\" not matched", event, message, author)
         end
     end
 
     if not key or not WTB.db.channels[key] then
         if interesting then
-            DebugChat("channel " .. tostring(key) .. " toggle off", event, message, author)
+            NoteChat("channel " .. tostring(key) .. " toggle off", event, message, author)
         end
         return
     end
 
     if not requestType then
-        if interesting then DebugChat("no request keywords matched", event, message, author) end
+        if interesting then NoteChat("no request keywords matched", event, message, author) end
         return
     end
-    DebugChat("popup queued (" .. requestType .. ")", event, message, author)
+    NoteChat("popup queued (" .. requestType .. ")", event, message, author)
 
     WTB.QueueRequest({
         name = author,
@@ -723,7 +766,7 @@ SlashCmdList["WTBMAGE"] = function(input)
             channel = "Trade - Ironforge",
             requestType = "portal",
             destination = "Ironforge",
-            location = "In a city (Trade chat)",
+            location = "Orgrimmar (Trade)",
         }, true)
     elseif command == "on" then
         WTB.db.enabled = true

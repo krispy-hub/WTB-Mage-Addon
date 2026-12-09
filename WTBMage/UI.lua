@@ -134,8 +134,13 @@ local CHANNEL_TOGGLES = {
     { "other", "Other channels" },
 }
 
+local TAB_HEIGHTS = { overview = 440, settings = 640, log = 560 }
+
 local function ShowTab(tab)
     activeTab = tab
+    if mainFrame and TAB_HEIGHTS[tab] and not (InCombatLockdown and InCombatLockdown()) then
+        mainFrame:SetHeight(TAB_HEIGHTS[tab])
+    end
     for name, page in pairs(pages) do
         if name == tab then page:Show() else page:Hide() end
     end
@@ -204,10 +209,9 @@ local function BuildOverview(page)
     announceButton:SetPoint("TOPRIGHT", page, "TOPRIGHT", -24, y + 2)
     announceButton:SetScript("OnClick", function() WTB.Announce() end)
 
-    local hint = CreateLabel(page,
-        "Sales are recorded from completed trades.\nPortal casts add the rune cost to expenses.",
-        "GameFontDisableSmall")
-    hint:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", 24, 20)
+    controls.status = CreateLabel(page, "", "GameFontDisableSmall")
+    controls.status:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", 24, 20)
+    controls.status:SetWidth(360)
 end
 
 local function BuildSettings(page)
@@ -250,7 +254,7 @@ local function BuildSettings(page)
     AddDivider(page, y + 10)
     SectionHeading(page, "Auto-invite", y)
     y = y - 30
-    controls.autoInvite = CreateCheckbox(page, "Auto-invite on whispered keyword", function(checked)
+    controls.autoInvite = CreateCheckbox(page, "Invite prompt on whispered keyword", function(checked)
         WTB.db.autoInvite = checked
         WTB.Print("Auto-invite is " .. (checked and "on" or "off")
             .. ". Keyword: \"" .. tostring(WTB.db.autoInviteKeyword) .. "\".")
@@ -313,7 +317,7 @@ local function BuildSettings(page)
             channel = "Trade - Ironforge",
             requestType = "portal",
             destination = "Ironforge",
-            location = "In a city (Trade chat)",
+            location = "Orgrimmar (Trade)",
         }, true)
     end)
 
@@ -427,6 +431,21 @@ function UI.RefreshMain()
     if not controls.runeCost:HasFocus() then
         controls.runeCost:SetText(WTB.FormatMoney(WTB.db.reagentCost))
     end
+    if controls.status then
+        local localized, classFile = WTB.PlayerClass()
+        local status = "Monitoring " .. (WTB.db.enabled and "ON" or "OFF")
+            .. "  |  Class " .. tostring(classFile or localized or "?")
+            .. "  |  Auto-invite " .. (WTB.db.autoInvite and "ON" or "OFF")
+            .. " (\"" .. tostring(WTB.db.autoInviteKeyword) .. "\")"
+        if WTB.lastChat then
+            status = status .. "\nLast seen: " .. WTB.ShortName(WTB.lastChat.author)
+                .. " \"" .. tostring(WTB.lastChat.message) .. "\" - "
+                .. tostring(WTB.lastChat.result)
+        else
+            status = status .. "\nLast seen: nothing yet this session"
+        end
+        controls.status:SetText(status)
+    end
 end
 
 function UI.RefreshLog()
@@ -499,16 +518,21 @@ local function BuildPopup()
     message:SetJustifyH("CENTER")
     frame.messageText = message
 
-    local inviteButton = CreateButton(frame, "Invite", 130, 30)
+    -- Secure macro button: the click itself runs "/invite Full Name",
+    -- which the game allows, unlike an invite sent from a chat event.
+    local inviteButton = CreateFrame("Button", "WTBMageInviteButton", frame,
+        "SecureActionButtonTemplate, UIPanelButtonTemplate")
+    inviteButton:SetSize(130, 30)
+    inviteButton:SetText("Invite")
     inviteButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 24, 34)
-    inviteButton:SetScript("OnClick", function()
+    inviteButton:RegisterForClicks("AnyUp", "AnyDown")
+    inviteButton:SetAttribute("type", "macro")
+    inviteButton:SetScript("PostClick", function()
         if not WTB.current then return end
-        local playerName = WTB.current.name
-        if WTB.InvitePlayer(playerName) then
-            WTB.Print("Invited " .. WTB.ShortName(playerName) .. ".")
-        end
+        WTB.Print("Invited " .. WTB.ShortName(WTB.current.name) .. ".")
         WTB.FinishCurrent()
     end)
+    frame.inviteButton = inviteButton
 
     local dismissButton = CreateButton(frame, "Dismiss", 130, 30)
     dismissButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -24, 34)
@@ -556,6 +580,10 @@ function UI.ShowPopup()
     local frame = BuildPopup()
     PositionFrame(frame, "point", 160)
     frame.nameText:SetText(WTB.ShortName(request.name))
+    if frame.inviteButton and not (InCombatLockdown and InCombatLockdown()) then
+        frame.inviteButton:SetAttribute("macrotext",
+            "/invite " .. WTB.ShortName(request.name))
+    end
     frame.locationText:SetText(request.location or "Unknown location")
     frame.messageText:SetText('"' .. (request.message or "") .. '"')
     frame.timerText:SetText(WTB.POPUP_TIMEOUT .. "s")
