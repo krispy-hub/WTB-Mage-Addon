@@ -1,6 +1,6 @@
 local ADDON_NAME, WTB = ...
 
-WTB.version = "0.5.0"
+WTB.version = "0.5.1"
 WTB.debug = false
 WTB.lastChat = nil -- diagnostics: last whisper/request the addon saw
 WTB.POPUP_TIMEOUT = 20 -- seconds before an unanswered popup moves on
@@ -15,14 +15,9 @@ local defaults = {
     mainPoint = nil, -- saved main window position
     channels = {
         say = true,
-        yell = true,
-        general = true,
         trade = true,
-        guild = false,
-        party = false,
-        raid = false,
+        yell = true,
         whisper = true,
-        other = false, -- any other joined chat channel
     },
     autoInvite = false,
     autoInviteKeyword = "inv",
@@ -723,9 +718,10 @@ local function HandleChat(event, message, author, channelName, authorGUID)
         end
     end
 
-    if not key or not WTB.db.channels[key] then
+    local monitored = key == "say" or key == "trade" or key == "yell" or key == "whisper"
+    if not monitored or not WTB.db.channels[key] then
         if interesting then
-            NoteChat("channel " .. tostring(key) .. " toggle off", event, message, author)
+            NoteChat("channel " .. tostring(key) .. " not monitored", event, message, author)
         end
         return
     end
@@ -884,10 +880,9 @@ SlashCmdList["WTBMAGE"] = function(input)
     elseif command == "status" then
         local _, classFile = UnitClass("player")
         local channelsOn = {}
-        for key, isOn in pairs(WTB.db.channels) do
-            if isOn then table.insert(channelsOn, key) end
+        for _, key in ipairs({ "say", "trade", "yell", "whisper" }) do
+            if WTB.db.channels[key] then table.insert(channelsOn, key) end
         end
-        table.sort(channelsOn)
         WTB.Print("Version " .. WTB.version
             .. ", class " .. tostring(classFile)
             .. ", monitoring " .. (WTB.db.enabled and "on" or "off")

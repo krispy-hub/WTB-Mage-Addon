@@ -127,14 +127,11 @@ end
 local ANNOUNCE_CHANNELS = { "Say", "Yell", "Guild", "Party", "Raid", "Trade", "General" }
 
 local CHANNEL_TOGGLES = {
-    { "say", "Say" }, { "yell", "Yell" },
-    { "general", "General" }, { "trade", "Trade" },
-    { "guild", "Guild" }, { "party", "Party" },
-    { "raid", "Raid" }, { "whisper", "Whisper" },
-    { "other", "Other channels" },
+    { "say", "Say" }, { "trade", "Trade" },
+    { "yell", "Yell" }, { "whisper", "Whisper" },
 }
 
-local TAB_HEIGHTS = { overview = 440, settings = 640, log = 560 }
+local TAB_HEIGHTS = { overview = 440, settings = 570, log = 560 }
 
 local function ShowTab(tab)
     activeTab = tab

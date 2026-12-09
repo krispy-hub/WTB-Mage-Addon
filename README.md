@@ -28,8 +28,8 @@ settings stay separate:
 - **Overview**: total net gold, total gold with Portals and Consumables
   sub-lines, total expenses, and the announce earnings controls (Say, Yell,
   Guild, Party, Raid, Trade, or General).
-- **Settings**: monitor chat master toggle, per-channel toggles (Say, Yell,
-  General, Trade, Guild, Party, Raid, Whisper, other channels), popup alert
+- **Settings**: monitor chat master toggle, per-channel toggles (Say, Trade,
+  Yell, Whisper), popup alert
   sound, auto-invite toggle with keyword (default `inv`), Rune of Portals
   cost, test popup, and reset totals (click twice to confirm).
 - **Log**: every recorded sale, expense, and portal cast, newest first.
