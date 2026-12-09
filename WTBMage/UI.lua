@@ -5,15 +5,17 @@ WTB.UI = UI
 
 local COLORS = {
     bg = { 0.07, 0.05, 0.035, 0.97 },
-    panel = { 0.04, 0.03, 0.02, 0.85 },
+    panel = { 0.10, 0.08, 0.05, 0.90 },
     gold = { 0.85, 0.64, 0.25, 1 },
     goldDim = { 0.45, 0.34, 0.16, 1 },
 }
 
 local mainFrame = nil
-local logFrame = nil
 local popup = nil
 local controls = {}
+local pages = {}
+local tabButtons = {}
+local activeTab = "overview"
 local resetArmedAt = 0
 
 local function SetTextureColor(texture, color)
@@ -45,6 +47,15 @@ local function AddBorder(parent, color)
     end
 end
 
+local function AddDivider(parent, y)
+    local line = parent:CreateTexture(nil, "ARTWORK")
+    line:SetPoint("TOPLEFT", parent, "TOPLEFT", 16, y)
+    line:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -16, y)
+    line:SetHeight(1)
+    SetTextureColor(line, COLORS.goldDim)
+    return line
+end
+
 local function CreateButton(parent, text, width, height)
     local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     button:SetSize(width, height)
@@ -56,6 +67,13 @@ local function CreateLabel(parent, text, template)
     local label = parent:CreateFontString(nil, "OVERLAY", template or "GameFontNormal")
     label:SetText(text)
     label:SetJustifyH("LEFT")
+    return label
+end
+
+local function SectionHeading(parent, text, y)
+    local label = CreateLabel(parent, text, "GameFontNormal")
+    label:SetPoint("TOPLEFT", parent, "TOPLEFT", 20, y)
+    label:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
     return label
 end
 
@@ -83,30 +101,6 @@ local function PositionFrame(frame, savedKey, defaultY)
     end
 end
 
-local function CreateWindow(name, width, height, title)
-    local frame = CreateFrame("Frame", name, UIParent)
-    frame:SetSize(width, height)
-    frame:SetFrameStrata("DIALOG")
-    AddBackground(frame, COLORS.bg)
-    AddBorder(frame, COLORS.gold)
-
-    local titleText = CreateLabel(frame, title, "GameFontNormalLarge")
-    titleText:SetPoint("TOP", frame, "TOP", 0, -14)
-    titleText:SetJustifyH("CENTER")
-    titleText:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
-    frame.titleText = titleText
-
-    local close = CreateButton(frame, "X", 24, 24)
-    close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -8)
-    close:SetScript("OnClick", function() frame:Hide() end)
-
-    if UISpecialFrames then
-        table.insert(UISpecialFrames, name)
-    end
-    frame:Hide()
-    return frame
-end
-
 local function CreateCheckbox(parent, label, onClick)
     local check = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
     check:SetSize(24, 24)
@@ -127,7 +121,8 @@ local function CreateEditBox(parent, width)
     return box
 end
 
--- Main window ------------------------------------------------------------
+-- Main window with three pages: Overview (display only), Settings, Log.
+-- The log is a page inside this window, so it can never hide behind it.
 
 local ANNOUNCE_CHANNELS = { "Say", "Yell", "Guild", "Party", "Raid", "Trade", "General" }
 
@@ -139,60 +134,57 @@ local CHANNEL_TOGGLES = {
     { "other", "Other channels" },
 }
 
-local function BuildMain()
-    if mainFrame then return mainFrame end
-    local frame = CreateWindow("WTBMageMainFrame", 380, 640, "WTB Mage")
-    MakeDraggable(frame, "mainPoint")
+local function ShowTab(tab)
+    activeTab = tab
+    for name, page in pairs(pages) do
+        if name == tab then page:Show() else page:Hide() end
+    end
+    for name, button in pairs(tabButtons) do
+        if name == tab then button:LockHighlight() else button:UnlockHighlight() end
+    end
+    UI.RefreshMain()
+    UI.RefreshLog()
+end
+UI.ShowTab = ShowTab
 
-    local y = -52
-    local function Row(labelText, template, height)
-        local label = CreateLabel(frame, labelText, template or "GameFontNormal")
-        label:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, y)
-        local value = CreateLabel(frame, "", template or "GameFontHighlight")
-        value:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -24, y)
+local function CreatePage(frame)
+    local page = CreateFrame("Frame", nil, frame)
+    page:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -92)
+    page:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, 16)
+    AddBackground(page, COLORS.panel)
+    AddBorder(page, COLORS.goldDim)
+    page:Hide()
+    return page
+end
+
+local function BuildOverview(page)
+    local y = -28
+    local function Row(labelText, template, height, indent)
+        local label = CreateLabel(page, labelText, template or "GameFontNormal")
+        label:SetPoint("TOPLEFT", page, "TOPLEFT", 24 + (indent or 0), y)
+        local value = CreateLabel(page, "", template or "GameFontHighlight")
+        value:SetPoint("TOPRIGHT", page, "TOPRIGHT", -24, y)
         value:SetJustifyH("RIGHT")
-        y = y - (height or 22)
+        y = y - (height or 26)
         return value
     end
 
-    controls.net = Row("Total net gold", "GameFontNormalLarge", 30)
-    controls.gross = Row("Total gold", "GameFontNormal", 24)
-    controls.portals = Row("    Portals")
-    controls.consumables = Row("    Consumables")
-    controls.expenses = Row("Total expenses", "GameFontNormal", 30)
+    controls.net = Row("Total net gold", "GameFontNormalLarge", 40)
+    AddDivider(page, y + 8)
+    y = y - 12
+    controls.gross = Row("Total gold", "GameFontNormal", 30)
+    controls.portals = Row("Portals", "GameFontHighlight", 26, 24)
+    controls.consumables = Row("Consumables", "GameFontHighlight", 26, 24)
+    AddDivider(page, y + 4)
+    y = y - 16
+    controls.expenses = Row("Total expenses", "GameFontNormal", 36)
 
-    -- Rune cost
-    local runeLabel = CreateLabel(frame, "Rune of Portals cost", "GameFontNormal")
-    runeLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, y)
-    controls.runeCost = CreateEditBox(frame, 70)
-    controls.runeCost:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -96, y + 4)
-    local runeSet = CreateButton(frame, "Set", 56, 24)
-    runeSet:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -24, y + 4)
-    local function SaveRuneCost()
-        local amount = WTB.ParseMoney(controls.runeCost:GetText())
-        if amount then
-            WTB.db.reagentCost = amount
-            WTB.Print("Rune of Portals cost set to " .. WTB.FormatMoney(amount) .. " each.")
-            controls.runeCost:ClearFocus()
-            UI.RefreshMain()
-        else
-            WTB.Print("Enter a cost like 18s or 1g.")
-        end
-    end
-    runeSet:SetScript("OnClick", SaveRuneCost)
-    controls.runeCost:SetScript("OnEnterPressed", SaveRuneCost)
-    y = y - 24
-    local runeNote = CreateLabel(frame,
-        "Updated automatically when you buy runes from a vendor.",
-        "GameFontDisableSmall")
-    runeNote:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, y)
-    y = y - 32
-
-    -- Announce
-    local announceLabel = CreateLabel(frame, "Announce earnings to", "GameFontNormal")
-    announceLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, y)
-    controls.announceDropdown = CreateFrame("Frame", "WTBMageAnnounceDropdown", frame, "UIDropDownMenuTemplate")
-    controls.announceDropdown:SetPoint("TOPLEFT", frame, "TOPLEFT", 150, y + 6)
+    SectionHeading(page, "Announce earnings", y)
+    y = y - 34
+    local announceLabel = CreateLabel(page, "Post to", "GameFontHighlight")
+    announceLabel:SetPoint("TOPLEFT", page, "TOPLEFT", 24, y)
+    controls.announceDropdown = CreateFrame("Frame", "WTBMageAnnounceDropdown", page, "UIDropDownMenuTemplate")
+    controls.announceDropdown:SetPoint("TOPLEFT", page, "TOPLEFT", 84, y + 8)
     if UIDropDownMenu_SetWidth then UIDropDownMenu_SetWidth(controls.announceDropdown, 90) end
     if UIDropDownMenu_Initialize then
         UIDropDownMenu_Initialize(controls.announceDropdown, function(_, level)
@@ -208,53 +200,69 @@ local function BuildMain()
             end
         end)
     end
-    y = y - 34
-    local announceButton = CreateButton(frame, "Announce earnings", 180, 28)
-    announceButton:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, y)
+    local announceButton = CreateButton(page, "Announce", 120, 28)
+    announceButton:SetPoint("TOPRIGHT", page, "TOPRIGHT", -24, y + 2)
     announceButton:SetScript("OnClick", function() WTB.Announce() end)
-    y = y - 42
 
-    -- Monitoring toggles
-    controls.enabled = CreateCheckbox(frame, "Monitor chat for requests", function(checked)
+    local hint = CreateLabel(page,
+        "Sales are recorded from completed trades.\nPortal casts add the rune cost to expenses.",
+        "GameFontDisableSmall")
+    hint:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", 24, 20)
+end
+
+local function BuildSettings(page)
+    local y = -24
+
+    SectionHeading(page, "Monitoring", y)
+    y = y - 30
+    controls.enabled = CreateCheckbox(page, "Monitor chat for requests", function(checked)
         WTB.db.enabled = checked
         WTB.Print("Monitoring is " .. (checked and "on" or "off") .. ".")
     end)
-    controls.enabled:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, y)
-    y = y - 30
+    controls.enabled:SetPoint("TOPLEFT", page, "TOPLEFT", 20, y)
+    y = y - 32
 
     controls.channelChecks = {}
-    local columnX = { 36, 200 }
+    local columnX = { 36, 210 }
     for index, entry in ipairs(CHANNEL_TOGGLES) do
         local key, label = entry[1], entry[2]
-        local check = CreateCheckbox(frame, label, function(checked)
+        local check = CreateCheckbox(page, label, function(checked)
             WTB.db.channels[key] = checked
         end)
         local column = (index - 1) % 2 + 1
         local row = math.floor((index - 1) / 2)
-        check:SetPoint("TOPLEFT", frame, "TOPLEFT", columnX[column], y - row * 26)
+        check:SetPoint("TOPLEFT", page, "TOPLEFT", columnX[column], y - row * 27)
         controls.channelChecks[key] = check
     end
-    y = y - math.ceil(#CHANNEL_TOGGLES / 2) * 26 - 8
+    y = y - math.ceil(#CHANNEL_TOGGLES / 2) * 27 - 14
 
-    controls.sound = CreateCheckbox(frame, "Popup alert sound", function(checked)
+    controls.sound = CreateCheckbox(page, "Popup alert sound", function(checked)
         WTB.db.sound = checked
+        if checked then pcall(PlaySound, 8959) end
     end)
-    controls.sound:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, y)
-    y = y - 34
+    controls.sound:SetPoint("TOPLEFT", page, "TOPLEFT", 20, y)
+    local soundNote = CreateLabel(page,
+        "Plays the ready-check sound when a popup appears.",
+        "GameFontDisableSmall")
+    soundNote:SetPoint("TOPLEFT", page, "TOPLEFT", 48, y - 24)
+    y = y - 62
 
-    -- Auto-invite
-    controls.autoInvite = CreateCheckbox(frame, "Auto-invite on whispered keyword", function(checked)
-        WTB.db.autoInvite = checked
-        WTB.Print("Auto-invite is " .. (checked and "on" or "off") .. ".")
-    end)
-    controls.autoInvite:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, y)
+    AddDivider(page, y + 10)
+    SectionHeading(page, "Auto-invite", y)
     y = y - 30
-    local keywordLabel = CreateLabel(frame, "Keyword", "GameFontNormal")
-    keywordLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", 48, y)
-    controls.keyword = CreateEditBox(frame, 110)
-    controls.keyword:SetPoint("TOPLEFT", frame, "TOPLEFT", 130, y + 4)
-    local keywordSet = CreateButton(frame, "Set", 56, 24)
-    keywordSet:SetPoint("TOPLEFT", frame, "TOPLEFT", 252, y + 4)
+    controls.autoInvite = CreateCheckbox(page, "Auto-invite on whispered keyword", function(checked)
+        WTB.db.autoInvite = checked
+        WTB.Print("Auto-invite is " .. (checked and "on" or "off")
+            .. ". Keyword: \"" .. tostring(WTB.db.autoInviteKeyword) .. "\".")
+    end)
+    controls.autoInvite:SetPoint("TOPLEFT", page, "TOPLEFT", 20, y)
+    y = y - 32
+    local keywordLabel = CreateLabel(page, "Keyword", "GameFontHighlight")
+    keywordLabel:SetPoint("TOPLEFT", page, "TOPLEFT", 48, y)
+    controls.keyword = CreateEditBox(page, 110)
+    controls.keyword:SetPoint("TOPLEFT", page, "TOPLEFT", 130, y + 4)
+    local keywordSet = CreateButton(page, "Set", 56, 24)
+    keywordSet:SetPoint("TOPLEFT", page, "TOPLEFT", 252, y + 4)
     local function SaveKeyword()
         local text = string.gsub(controls.keyword:GetText() or "", "^%s*(.-)%s*$", "%1")
         if text ~= "" then
@@ -265,15 +273,39 @@ local function BuildMain()
     end
     keywordSet:SetScript("OnClick", SaveKeyword)
     controls.keyword:SetScript("OnEnterPressed", SaveKeyword)
-    y = y - 42
+    y = y - 48
 
-    -- Bottom buttons
-    local logButton = CreateButton(frame, "View log", 110, 28)
-    logButton:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, y)
-    logButton:SetScript("OnClick", function() UI.ToggleLog() end)
+    AddDivider(page, y + 10)
+    SectionHeading(page, "Rune cost", y)
+    y = y - 32
+    local runeLabel = CreateLabel(page, "Rune of Portals", "GameFontHighlight")
+    runeLabel:SetPoint("TOPLEFT", page, "TOPLEFT", 24, y)
+    controls.runeCost = CreateEditBox(page, 70)
+    controls.runeCost:SetPoint("TOPLEFT", page, "TOPLEFT", 150, y + 4)
+    local runeSet = CreateButton(page, "Set", 56, 24)
+    runeSet:SetPoint("TOPLEFT", page, "TOPLEFT", 232, y + 4)
+    local function SaveRuneCost()
+        local amount = WTB.ParseMoney(controls.runeCost:GetText())
+        if amount then
+            WTB.db.reagentCost = amount
+            WTB.Print("Rune of Portals cost set to " .. WTB.FormatMoney(amount) .. " each.")
+            controls.runeCost:ClearFocus()
+            UI.RefreshMain()
+        else
+            WTB.Print("Enter a cost like 18s or 1g.")
+        end
+    end
+    runeSet:SetScript("OnClick", SaveRuneCost)
+    controls.runeCost:SetScript("OnEnterPressed", SaveRuneCost)
+    local runeNote = CreateLabel(page,
+        "Updated automatically when you buy runes from a vendor.",
+        "GameFontDisableSmall")
+    runeNote:SetPoint("TOPLEFT", page, "TOPLEFT", 24, y - 26)
+    y = y - 62
 
-    local testButton = CreateButton(frame, "Test popup", 110, 28)
-    testButton:SetPoint("TOPLEFT", frame, "TOPLEFT", 142, y)
+    AddDivider(page, y + 10)
+    local testButton = CreateButton(page, "Test popup", 120, 28)
+    testButton:SetPoint("TOPLEFT", page, "TOPLEFT", 24, y)
     testButton:SetScript("OnClick", function()
         WTB.QueueRequest({
             name = "Testplayer",
@@ -285,8 +317,8 @@ local function BuildMain()
         }, true)
     end)
 
-    controls.resetButton = CreateButton(frame, "Reset totals", 110, 28)
-    controls.resetButton:SetPoint("TOPLEFT", frame, "TOPLEFT", 260, y)
+    controls.resetButton = CreateButton(page, "Reset totals", 120, 28)
+    controls.resetButton:SetPoint("TOPRIGHT", page, "TOPRIGHT", -24, y)
     controls.resetButton:SetScript("OnClick", function(self)
         if GetTime() - resetArmedAt < 5 then
             resetArmedAt = 0
@@ -298,8 +330,77 @@ local function BuildMain()
             WTB.Print("Click Reset again within 5 seconds to clear totals and the log.")
         end
     end)
+end
 
+local LOG_LABELS = {
+    portal_sale = "Portal sale",
+    consumable_sale = "Consumables sale",
+    expense = "Expense",
+    portal_cast = "Portal cast",
+}
+
+local function BuildLog(page)
+    local scroll = CreateFrame("ScrollFrame", nil, page, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", page, "TOPLEFT", 16, -16)
+    scroll:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -34, 16)
+
+    local child = CreateFrame("Frame", nil, scroll)
+    child:SetSize(340, 10)
+    scroll:SetScrollChild(child)
+
+    local text = child:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    text:SetPoint("TOPLEFT", child, "TOPLEFT", 0, 0)
+    text:SetWidth(340)
+    text:SetJustifyH("LEFT")
+    text:SetJustifyV("TOP")
+    page.logText = text
+    page.logChild = child
+end
+
+local function BuildMain()
+    if mainFrame then return mainFrame end
+    local frame = CreateFrame("Frame", "WTBMageMainFrame", UIParent)
+    frame:SetSize(440, 640)
+    frame:SetFrameStrata("DIALOG")
+    AddBackground(frame, COLORS.bg)
+    AddBorder(frame, COLORS.gold)
+    MakeDraggable(frame, "mainPoint")
+
+    local title = CreateLabel(frame, "WTB Mage", "GameFontNormalLarge")
+    title:SetPoint("TOP", frame, "TOP", 0, -14)
+    title:SetJustifyH("CENTER")
+    title:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+
+    local close = CreateButton(frame, "X", 24, 24)
+    close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -8)
+    close:SetScript("OnClick", function() frame:Hide() end)
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "WTBMageMainFrame")
+    end
+
+    local tabs = {
+        { "overview", "Overview" },
+        { "settings", "Settings" },
+        { "log", "Log" },
+    }
+    for index, entry in ipairs(tabs) do
+        local key, label = entry[1], entry[2]
+        local button = CreateButton(frame, label, 128, 28)
+        button:SetPoint("TOPLEFT", frame, "TOPLEFT", 16 + (index - 1) * 136, -50)
+        button:SetScript("OnClick", function() ShowTab(key) end)
+        tabButtons[key] = button
+    end
+
+    pages.overview = CreatePage(frame)
+    pages.settings = CreatePage(frame)
+    pages.log = CreatePage(frame)
+    BuildOverview(pages.overview)
+    BuildSettings(pages.settings)
+    BuildLog(pages.log)
+
+    frame:Hide()
     mainFrame = frame
+    ShowTab(activeTab)
     return frame
 end
 
@@ -311,9 +412,6 @@ function UI.RefreshMain()
     controls.portals:SetText(WTB.FormatMoney(totals.portals))
     controls.consumables:SetText(WTB.FormatMoney(totals.consumables))
     controls.expenses:SetText(WTB.FormatMoney(totals.expenses))
-    if not controls.runeCost:HasFocus() then
-        controls.runeCost:SetText(WTB.FormatMoney(WTB.db.reagentCost))
-    end
     if UIDropDownMenu_SetText and controls.announceDropdown then
         UIDropDownMenu_SetText(controls.announceDropdown, WTB.db.announceChannel or "Say")
     end
@@ -326,55 +424,13 @@ function UI.RefreshMain()
     if not controls.keyword:HasFocus() then
         controls.keyword:SetText(WTB.db.autoInviteKeyword or "inv")
     end
-end
-
-function UI.ToggleMain()
-    local frame = BuildMain()
-    if frame:IsShown() then
-        frame:Hide()
-    else
-        PositionFrame(frame, "mainPoint", 0)
-        UI.RefreshMain()
-        frame:Show()
+    if not controls.runeCost:HasFocus() then
+        controls.runeCost:SetText(WTB.FormatMoney(WTB.db.reagentCost))
     end
 end
 
--- Log window -------------------------------------------------------------
-
-local LOG_LABELS = {
-    portal_sale = "Portal sale",
-    consumable_sale = "Consumables sale",
-    expense = "Expense",
-    portal_cast = "Portal cast",
-}
-
-local function BuildLog()
-    if logFrame then return logFrame end
-    local frame = CreateWindow("WTBMageLogFrame", 540, 440, "WTB Mage Log")
-    MakeDraggable(frame, nil)
-
-    local scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -52)
-    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -36, 20)
-
-    local child = CreateFrame("Frame", nil, scroll)
-    child:SetSize(470, 10)
-    scroll:SetScrollChild(child)
-
-    local text = child:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    text:SetPoint("TOPLEFT", child, "TOPLEFT", 0, 0)
-    text:SetWidth(470)
-    text:SetJustifyH("LEFT")
-    text:SetJustifyV("TOP")
-    frame.logText = text
-    frame.logChild = child
-
-    logFrame = frame
-    return frame
-end
-
 function UI.RefreshLog()
-    if not logFrame or not WTB.db then return end
+    if not pages.log or not WTB.db then return end
     local lines = {}
     for i = #WTB.db.log, 1, -1 do
         local entry = WTB.db.log[i]
@@ -390,82 +446,72 @@ function UI.RefreshLog()
         table.insert(lines, when .. "  " .. label .. amount .. who .. detail)
     end
     if #lines == 0 then
-        lines = { "No transactions recorded yet. Completed trades and portal casts will appear here." }
+        lines = { "No transactions recorded yet.", "Completed trades and portal casts will appear here." }
     end
-    local text = table.concat(lines, "\n")
-    logFrame.logText:SetText(text)
-    logFrame.logChild:SetHeight(math.max(10, #lines * 15))
+    pages.log.logText:SetText(table.concat(lines, "\n"))
+    pages.log.logChild:SetHeight(math.max(10, #lines * 15))
+end
+
+function UI.ToggleMain(tab)
+    local frame = BuildMain()
+    if frame:IsShown() and not tab then
+        frame:Hide()
+        return
+    end
+    PositionFrame(frame, "mainPoint", 0)
+    if tab then ShowTab(tab) else UI.RefreshMain() end
+    frame:Show()
 end
 
 function UI.ToggleLog()
-    local frame = BuildLog()
-    if frame:IsShown() then
-        frame:Hide()
-    else
-        PositionFrame(frame, nil, 0)
-        UI.RefreshLog()
-        frame:Show()
-    end
+    UI.ToggleMain("log")
 end
 
--- Invite popup -----------------------------------------------------------
+-- Invite popup: name, location, what they said, Invite or Dismiss.
 
 local function BuildPopup()
     if popup then return popup end
-    local frame = CreateWindow("WTBMagePopup", 360, 250, "WTB Port")
+    local frame = CreateFrame("Frame", "WTBMagePopup", UIParent)
+    frame:SetSize(340, 200)
+    frame:SetFrameStrata("FULLSCREEN_DIALOG")
+    AddBackground(frame, COLORS.bg)
+    AddBorder(frame, COLORS.gold)
     MakeDraggable(frame, "point")
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "WTBMagePopup")
+    end
 
-    local question = CreateLabel(frame, "", "GameFontNormal")
-    question:SetPoint("TOP", frame, "TOP", 0, -48)
-    question:SetWidth(330)
-    question:SetJustifyH("CENTER")
-    frame.questionText = question
+    local name = CreateLabel(frame, "", "GameFontNormalLarge")
+    name:SetPoint("TOP", frame, "TOP", 0, -20)
+    name:SetWidth(310)
+    name:SetJustifyH("CENTER")
+    frame.nameText = name
 
-    local detail = CreateLabel(frame, "", "GameFontHighlightSmall")
-    detail:SetPoint("TOP", question, "BOTTOM", 0, -8)
-    detail:SetWidth(330)
-    detail:SetJustifyH("CENTER")
-    frame.detailText = detail
-
-    local location = CreateLabel(frame, "", "GameFontHighlightSmall")
-    location:SetPoint("TOP", detail, "BOTTOM", 0, -4)
-    location:SetWidth(330)
+    local location = CreateLabel(frame, "", "GameFontHighlight")
+    location:SetPoint("TOP", name, "BOTTOM", 0, -8)
+    location:SetWidth(310)
     location:SetJustifyH("CENTER")
     frame.locationText = location
 
-    local message = CreateLabel(frame, "", "GameFontDisableSmall")
-    message:SetPoint("TOP", location, "BOTTOM", 0, -6)
-    message:SetWidth(330)
+    local message = CreateLabel(frame, "", "GameFontHighlightSmall")
+    message:SetPoint("TOP", location, "BOTTOM", 0, -10)
+    message:SetWidth(300)
     message:SetJustifyH("CENTER")
     frame.messageText = message
 
-    local inviteButton = CreateButton(frame, "Invite", 120, 30)
-    inviteButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 20, 36)
+    local inviteButton = CreateButton(frame, "Invite", 130, 30)
+    inviteButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 24, 34)
     inviteButton:SetScript("OnClick", function()
         if not WTB.current then return end
-        local name = WTB.current.name
-        if WTB.InvitePlayer(name) then
-            WTB.Print("Invited " .. WTB.ShortName(name) .. ".")
+        local playerName = WTB.current.name
+        if WTB.InvitePlayer(playerName) then
+            WTB.Print("Invited " .. WTB.ShortName(playerName) .. ".")
         end
         WTB.FinishCurrent()
     end)
 
-    local whoButton = CreateButton(frame, "Who", 64, 30)
-    whoButton:SetPoint("BOTTOM", frame, "BOTTOM", 0, 36)
-    whoButton:SetScript("OnClick", function()
-        if not WTB.current then return end
-        -- Addons cannot send /who automatically, so put the command in the
-        -- chat box ready to send with Enter.
-        local command = "/who " .. WTB.ShortName(WTB.current.name)
-        if ChatFrame_OpenChat then
-            ChatFrame_OpenChat(command)
-        else
-            WTB.Print("Type " .. command .. " to check their location.")
-        end
-    end)
-
-    local dismissButton = CreateButton(frame, "Dismiss", 120, 30)
-    dismissButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, 36)
+    local dismissButton = CreateButton(frame, "Dismiss", 130, 30)
+    dismissButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -24, 34)
     dismissButton:SetScript("OnClick", function()
         WTB.FinishCurrent()
     end)
@@ -486,10 +532,11 @@ local function BuildPopup()
             WTB.Print("Request from " .. WTB.ShortName(WTB.current.name) .. " expired.")
             WTB.FinishCurrent()
         else
-            self.timerText:SetText("Expires in " .. remaining .. "s")
+            self.timerText:SetText(remaining .. "s")
         end
     end)
 
+    frame:Hide()
     popup = frame
     return frame
 end
@@ -508,23 +555,12 @@ function UI.ShowPopup()
     if not request then return end
     local frame = BuildPopup()
     PositionFrame(frame, "point", 160)
-
-    if request.requestType == "consumable" then
-        frame.titleText:SetText("WTB Consumables")
-    else
-        frame.titleText:SetText("WTB Port")
-    end
-    frame.questionText:SetText("Invite " .. WTB.ShortName(request.name) .. "?")
-
-    local detail = request.channel or "Chat"
-    if request.destination then
-        detail = detail .. "  |  Port to " .. request.destination
-    end
-    frame.detailText:SetText(detail)
-    frame.locationText:SetText("Location: " .. (request.location or "Unknown"))
+    frame.nameText:SetText(WTB.ShortName(request.name))
+    frame.locationText:SetText(request.location or "Unknown location")
     frame.messageText:SetText('"' .. (request.message or "") .. '"')
-    frame.timerText:SetText("Expires in " .. WTB.POPUP_TIMEOUT .. "s")
+    frame.timerText:SetText(WTB.POPUP_TIMEOUT .. "s")
     frame:Show()
+    frame:Raise()
     UI.RefreshPopupQueue()
 
     if WTB.db and WTB.db.sound then

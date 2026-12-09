@@ -2,7 +2,7 @@
 ## Title: WTB Mage
 ## Notes: Invite popup for WTB port and consumable requests, with sales, expenses, and a transaction log.
 ## Author: Kristyl
-## Version: 0.2.0
+## Version: 0.3.0
 ## SavedVariables: WTBMageDB
 
 Core.lua

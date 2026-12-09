@@ -1,6 +1,7 @@
 local ADDON_NAME, WTB = ...
 
-WTB.version = "0.2.0"
+WTB.version = "0.3.0"
+WTB.debug = false
 WTB.POPUP_TIMEOUT = 20 -- seconds before an unanswered popup moves on
 local DEDUPE_WINDOW = 60 -- seconds before the same player can pop up again
 local RUNE_OF_PORTALS_ID = 17032
@@ -160,18 +161,30 @@ function WTB.ResetData()
 end
 
 function WTB.InvitePlayer(name)
+    -- Try each invite API the client may provide. Some clients keep the old
+    -- global, some only have the C_PartyInfo version, and a name with a
+    -- realm suffix sometimes needs the short name instead.
+    local attempts = {}
     if C_PartyInfo and C_PartyInfo.InviteUnit then
-        C_PartyInfo.InviteUnit(name)
-    elseif InviteUnit then
-        InviteUnit(name)
-    elseif InviteToGroup then
-        InviteToGroup(name)
-    else
-        WTB.Print("Could not find the invite function. Invite " .. WTB.ShortName(name) .. " manually.")
-        return false
+        table.insert(attempts, C_PartyInfo.InviteUnit)
     end
-    invitedCustomers[WTB.ShortName(name)] = GetTime()
-    return true
+    if InviteUnit then table.insert(attempts, InviteUnit) end
+    if InviteToGroup then table.insert(attempts, InviteToGroup) end
+
+    for _, inviteFunc in ipairs(attempts) do
+        if pcall(inviteFunc, name) then
+            invitedCustomers[WTB.ShortName(name)] = GetTime()
+            return true
+        end
+        local short = WTB.ShortName(name)
+        if short ~= name and pcall(inviteFunc, short) then
+            invitedCustomers[short] = GetTime()
+            return true
+        end
+    end
+    WTB.Print("Invite failed for " .. WTB.ShortName(name)
+        .. ". If you are in a group, you may need to be leader or assistant.")
+    return false
 end
 
 -- Turns a message into padded lowercase words: "WTB port to IF!"
@@ -215,17 +228,41 @@ local function FindDestination(message)
 end
 
 -- Returns "portal", "consumable", or nil.
+-- A request needs a service word (port, portal, water, food, conjured,
+-- bread) plus buying intent: wtb, buying, lf, looking, need, anyone, any,
+-- pst, please, pls, paying, pay, tip, or tipping. "Port to <city>" counts
+-- on its own. Sellers advertising with wts or selling never trigger it.
+local INTENT_WORDS = {
+    "wtb", "buying", "lf", "looking", "need", "anyone", "any",
+    "pst", "please", "pls", "paying", "pay", "tip", "tipping",
+}
+
 local function ClassifyRequest(message)
     local text = Normalize(message)
-    if not HasWord(text, { "wtb", "buying", "lf", "need" }) then return nil end
-    if HasWord(text, { "port", "ports", "portal", "portals" }) then
-        return "portal"
+    local isSeller = HasWord(text, { "wts", "selling" })
+        and not HasWord(text, { "wtb", "buying" })
+    if isSeller then return nil end
+
+    local wantsPort = HasWord(text, { "port", "ports", "portal", "portals" })
+    local wantsConsumable = HasWord(text, { "water", "food", "conjured", "bread" })
+    if not wantsPort and not wantsConsumable then return nil end
+
+    local hasIntent = HasWord(text, INTENT_WORDS)
+    if wantsPort and not hasIntent then
+        -- "port to org", "mage port", and similar bare requests
+        if string.find(text, " port to ", 1, true)
+            or string.find(text, " portal to ", 1, true)
+            or string.find(text, " mage port ", 1, true)
+            or string.find(text, " mage portal ", 1, true) then
+            hasIntent = true
+        end
     end
-    if HasWord(text, { "water", "food", "conjured", "bread" }) then
-        return "consumable"
-    end
-    return nil
+    if not hasIntent then return nil end
+
+    if wantsPort then return "portal" end
+    return "consumable"
 end
+WTB.ClassifyRequest = ClassifyRequest
 
 local function GuildZoneFor(name)
     if not (IsInGuild and IsInGuild()) then return nil end
@@ -500,30 +537,67 @@ local function ChannelKeyFor(event, channelName)
     return "other", label
 end
 
+local function DebugChat(reason, event, message, author)
+    if not WTB.debug then return end
+    WTB.Print("debug [" .. reason .. "] " .. tostring(event) .. " "
+        .. WTB.ShortName(author) .. ": " .. tostring(message))
+end
+
 local function HandleChat(event, message, author, channelName, authorGUID)
-    if not WTB.db or not WTB.db.enabled then return end
-    if not WTB.IsMage() then return end
+    if not WTB.db then return end
     if authorGUID and UnitGUID and authorGUID == UnitGUID("player") then return end
     if author and WTB.ShortName(author) == UnitName("player") then return end
 
     local key, label = ChannelKeyFor(event, channelName)
-    if not key or not WTB.db.channels[key] then return end
+    local requestType = ClassifyRequest(message)
+    local interesting = requestType ~= nil
+        or event == "CHAT_MSG_WHISPER"
+        or HasWord(Normalize(message), { "port", "ports", "portal", "portals", "water", "food" })
 
-    -- Auto-invite on a whispered keyword, for example "inv".
+    if not WTB.db.enabled then
+        if interesting then DebugChat("monitoring off", event, message, author) end
+        return
+    end
+    if not WTB.IsMage() then
+        if interesting then DebugChat("not a mage", event, message, author) end
+        return
+    end
+
+    -- Auto-invite on a whispered keyword, for example "inv". This is
+    -- separate from the whisper channel toggle, so it works whenever the
+    -- auto-invite toggle itself is on. "invite" also counts when the
+    -- keyword is "inv".
     if event == "CHAT_MSG_WHISPER" and WTB.db.autoInvite then
         local keyword = Normalize(WTB.db.autoInviteKeyword or "")
         keyword = string.gsub(keyword, "^%s*(.-)%s*$", "%1")
-        if keyword ~= "" and string.find(Normalize(message), " " .. keyword .. " ", 1, true) then
+        local text = Normalize(message)
+        local matched = keyword ~= ""
+            and (string.find(text, " " .. keyword .. " ", 1, true)
+                or (keyword == "inv" and string.find(text, " invite ", 1, true)))
+        if matched then
+            DebugChat("auto-invite keyword matched", event, message, author)
             if WTB.InvitePlayer(author) then
                 WTB.Print("Auto-invited " .. WTB.ShortName(author) .. " (whispered \""
                     .. WTB.db.autoInviteKeyword .. "\").")
             end
             return
+        elseif WTB.debug then
+            DebugChat("whisper, keyword \"" .. keyword .. "\" not matched", event, message, author)
         end
     end
 
-    local requestType = ClassifyRequest(message)
-    if not requestType then return end
+    if not key or not WTB.db.channels[key] then
+        if interesting then
+            DebugChat("channel " .. tostring(key) .. " toggle off", event, message, author)
+        end
+        return
+    end
+
+    if not requestType then
+        if interesting then DebugChat("no request keywords matched", event, message, author) end
+        return
+    end
+    DebugChat("popup queued (" .. requestType .. ")", event, message, author)
 
     WTB.QueueRequest({
         name = author,
@@ -661,6 +735,23 @@ SlashCmdList["WTBMAGE"] = function(input)
         RefreshUI()
     elseif command == "log" then
         if WTB.UI and WTB.UI.ToggleLog then WTB.UI.ToggleLog() end
+    elseif command == "debug" then
+        WTB.debug = not WTB.debug
+        WTB.Print("Debug is " .. (WTB.debug and "on. Port, water, and whisper messages will print why they did or did not trigger." or "off."))
+    elseif command == "status" then
+        local _, classFile = UnitClass("player")
+        local channelsOn = {}
+        for key, isOn in pairs(WTB.db.channels) do
+            if isOn then table.insert(channelsOn, key) end
+        end
+        table.sort(channelsOn)
+        WTB.Print("Version " .. WTB.version
+            .. ", class " .. tostring(classFile)
+            .. ", monitoring " .. (WTB.db.enabled and "on" or "off")
+            .. ", channels: " .. table.concat(channelsOn, ", ")
+            .. ", auto-invite " .. (WTB.db.autoInvite and "on" or "off")
+            .. " (keyword \"" .. tostring(WTB.db.autoInviteKeyword) .. "\")"
+            .. ", sound " .. (WTB.db.sound and "on" or "off") .. ".")
     elseif command == "announce" then
         WTB.Announce()
     elseif string.sub(command, 1, 4) == "add " then
@@ -676,6 +767,6 @@ SlashCmdList["WTBMAGE"] = function(input)
         end
     else
         WTB.Print("Version " .. WTB.version
-            .. ". /wtb opens the window. Commands: test, on, off, log, announce, add portal 1g, add consumables 50s.")
+            .. ". /wtb opens the window. Commands: test, on, off, log, status, debug, announce, add portal 1g, add consumables 50s.")
     end
 end

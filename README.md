@@ -4,35 +4,38 @@ A WoW Forever addon for Mages selling portals and conjured water/food.
 
 ## Invite popup
 
-When someone in a monitored chat asks to buy a port or consumables (for
-example, "WTB port to Ironforge"), a popup appears for 20 seconds showing the
-player, the channel, their message, the destination if they named one, and
-their location when it can be known (nearby for Say/Yell, the zone for General
-chat, in a city for Trade chat, guild roster zone for guildmates). Click
-**Invite** to invite them, **Dismiss** to skip them, or **Who** to put a
-`/who` command for them in your chat box. Addons cannot send `/who`
-automatically, so that last step needs your Enter key. Extra requests queue up
-and show one at a time.
+When someone in a monitored chat asks for a port or consumables, a simple
+popup appears for 20 seconds with just their name, their location when it can
+be known (nearby for Say/Yell, the zone for General chat, in a city for Trade
+chat, guild roster zone for guildmates, otherwise Unknown), and what they
+said. Click **Invite** to invite them or **Dismiss** to skip them. Extra
+requests queue up and show one at a time. The popup alert sound plays the
+ready-check sound when a popup appears; it can be turned off in Settings.
+
+A request needs a service word (port, portal, water, food, conjured, or
+bread) plus buying intent: wtb, buying, lf, looking, need, anyone, any, pst,
+please, pls, paying, pay, tip, or tipping. "Port to Orgrimmar" and "mage port"
+count on their own. Sellers advertising with wts or selling never trigger it.
 
 ## Main window
 
-Type `/wtb` to open the main window. It shows:
+Type `/wtb` to open the main window. It has three tabs so the display and the
+settings stay separate:
 
-- **Total net gold**: total gold earned minus expenses
-- **Total gold**: portal income plus consumable income, with a line for each
-- **Total expenses**: Rune of Portals costs from portal casts
-- **Rune of Portals cost**: editable (for example `18s`), and updated
-  automatically when you buy runes from a vendor
-- **Announce earnings**: pick Say, Yell, Guild, Party, Raid, Trade, or
-  General, then post your earnings to that chat
-- **Monitor chat** master toggle, plus per-channel toggles for Say, Yell,
-  General, Trade, Guild, Party, Raid, Whisper, and other channels
-- **Auto-invite** toggle with a keyword (default `inv`): when someone whispers
-  you that keyword, they are invited automatically
-- **View log**, **Test popup**, and **Reset totals** (click twice to confirm)
+- **Overview**: total net gold, total gold with Portals and Consumables
+  sub-lines, total expenses, and the announce earnings controls (Say, Yell,
+  Guild, Party, Raid, Trade, or General).
+- **Settings**: monitor chat master toggle, per-channel toggles (Say, Yell,
+  General, Trade, Guild, Party, Raid, Whisper, other channels), popup alert
+  sound, auto-invite toggle with keyword (default `inv`), Rune of Portals
+  cost, test popup, and reset totals (click twice to confirm).
+- **Log**: every recorded sale, expense, and portal cast, newest first.
 
 Totals and settings are saved between sessions and only reset when you use
 Reset totals.
+
+Auto-invite works whenever its own toggle is on, even if the Whisper channel
+toggle is off. When the keyword is `inv`, a whispered "invite" counts too.
 
 ## How sales are recorded
 
@@ -41,7 +44,8 @@ Reset totals.
   consumables, otherwise it counts as a portal sale.
 - Casting a Portal spell logs the cast and adds the Rune of Portals cost to
   expenses, unless your rune count did not drop (for example, a talent removed
-  the reagent).
+  the reagent). The rune cost is editable in Settings and updates
+  automatically when you buy runes from a vendor.
 - Portal rune expenses only count while monitoring is on, so free portals
   for friends or guildmates do not skew your net. Unrelated gold trades are
   also ignored while monitoring is off.
@@ -61,7 +65,10 @@ or type `/reload` in game.
 - `/wtb` opens or closes the main window (`/wtbmage` and `/wtbport` also work).
 - `/wtb test` shows a test popup.
 - `/wtb on` and `/wtb off` turn monitoring on or off.
-- `/wtb log` opens the transaction log.
+- `/wtb log` opens the window on the Log tab.
+- `/wtb status` prints class, monitoring, channels, auto-invite, and sound.
+- `/wtb debug` toggles debug prints explaining why port, water, and whisper
+  messages did or did not trigger.
 - `/wtb announce` posts earnings to the selected chat.
 - `/wtb add portal 1g` / `/wtb add consumables 50s` records a sale manually.
 
