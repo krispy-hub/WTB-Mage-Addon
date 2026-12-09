@@ -1,28 +1,47 @@
 local ADDON_NAME, WTB = ...
 
-WTB.version = "0.1.0"
-
-local POPUP_TIMEOUT = 90 -- seconds before an unanswered popup moves on
+WTB.version = "0.2.0"
+WTB.POPUP_TIMEOUT = 20 -- seconds before an unanswered popup moves on
 local DEDUPE_WINDOW = 60 -- seconds before the same player can pop up again
+local RUNE_OF_PORTALS_ID = 17032
+local MAX_LOG_ENTRIES = 500
 
 local defaults = {
-    enabled = true,
+    enabled = true, -- master toggle for chat monitoring, popups, auto-invite
     sound = true,
-    point = nil, -- saved popup position { point, relativePoint, x, y }
+    point = nil, -- saved popup position
+    mainPoint = nil, -- saved main window position
+    channels = {
+        say = true,
+        yell = true,
+        general = true,
+        trade = true,
+        guild = false,
+        party = false,
+        raid = false,
+        whisper = true,
+        other = false, -- any other joined chat channel
+    },
+    autoInvite = false,
+    autoInviteKeyword = "inv",
+    announceChannel = "Say",
+    reagentCost = 1800, -- copper, 18s until a vendor purchase or manual edit says otherwise
+    totals = {
+        portals = 0, -- copper earned from portal sales
+        consumables = 0, -- copper earned from conjured water/food sales
+        expenses = 0, -- copper spent on portal runes
+    },
+    log = {}, -- { time, kind, player, amount, detail }
 }
 
-local queue = {}        -- pending requests, shown one at a time
-local current = nil     -- request currently shown in the popup
-local recent = {}       -- [playerName] = time of last popup, for dedupe
-local popup = nil
-local popupExpiresAt = 0
-
-local COLORS = {
-    bg = { 0.07, 0.05, 0.035, 0.97 },
-    panel = { 0.04, 0.03, 0.02, 0.85 },
-    gold = { 0.85, 0.64, 0.25, 1 },
-    goldDim = { 0.45, 0.34, 0.16, 1 },
-}
+WTB.queue = {}
+WTB.current = nil
+local recent = {}
+local invitedCustomers = {} -- [shortName] = time we invited them from a popup/auto-invite
+local lastPortalCast = nil -- { destination, time }
+local pendingCast = nil -- { destination, runeCount }
+local tradeState = nil
+local merchantState = nil
 
 local function CopyDefaults(src, dst)
     for key, value in pairs(src) do
@@ -35,18 +54,124 @@ local function CopyDefaults(src, dst)
     end
 end
 
-local function Print(message)
+function WTB.Print(message)
     print("|cff69ccf0WTB Mage|r: " .. tostring(message))
 end
 
-local function IsMage()
+function WTB.IsMage()
     local _, classFile = UnitClass("player")
     return classFile == "MAGE"
 end
 
-local function ShortName(name)
+function WTB.ShortName(name)
     if not name then return "Unknown" end
     return (string.gsub(name, "%-.*$", ""))
+end
+
+-- Money helpers. All amounts are stored in copper.
+function WTB.FormatMoney(copper)
+    copper = math.floor(tonumber(copper) or 0)
+    if copper == 0 then return "0g" end
+    local sign = ""
+    if copper < 0 then
+        sign = "-"
+        copper = -copper
+    end
+    local gold = math.floor(copper / 10000)
+    local silver = math.floor((copper % 10000) / 100)
+    local coins = copper % 100
+    local parts = {}
+    if gold > 0 then table.insert(parts, gold .. "g") end
+    if silver > 0 then table.insert(parts, silver .. "s") end
+    if coins > 0 then table.insert(parts, coins .. "c") end
+    return sign .. table.concat(parts, " ")
+end
+
+-- Accepts "1g", "18s", "1g 50s", "1800c", or a plain number meaning silver.
+function WTB.ParseMoney(text)
+    if not text then return nil end
+    text = string.lower(tostring(text))
+    local gold = tonumber(string.match(text, "(%d+)%s*g")) or 0
+    local silver = tonumber(string.match(text, "(%d+)%s*s")) or 0
+    local copper = tonumber(string.match(text, "(%d+)%s*c")) or 0
+    if gold == 0 and silver == 0 and copper == 0 then
+        local plain = tonumber(string.match(text, "(%d+%.?%d*)"))
+        if not plain then return nil end
+        silver = plain
+    end
+    return math.floor(gold * 10000 + silver * 100 + copper)
+end
+
+function WTB.Totals()
+    local totals = WTB.db.totals
+    local gross = totals.portals + totals.consumables
+    return {
+        portals = totals.portals,
+        consumables = totals.consumables,
+        expenses = totals.expenses,
+        gross = gross,
+        net = gross - totals.expenses,
+    }
+end
+
+local function RefreshUI()
+    if WTB.UI and WTB.UI.RefreshMain then WTB.UI.RefreshMain() end
+    if WTB.UI and WTB.UI.RefreshLog then WTB.UI.RefreshLog() end
+end
+WTB.RefreshUI = RefreshUI
+
+function WTB.AddLog(kind, player, amount, detail)
+    table.insert(WTB.db.log, {
+        time = time(),
+        kind = kind,
+        player = player,
+        amount = amount or 0,
+        detail = detail or "",
+    })
+    while #WTB.db.log > MAX_LOG_ENTRIES do
+        table.remove(WTB.db.log, 1)
+    end
+end
+
+-- kind is "portals" or "consumables"
+function WTB.RecordSale(kind, player, amount, detail)
+    if not amount or amount <= 0 then return end
+    WTB.db.totals[kind] = WTB.db.totals[kind] + amount
+    WTB.AddLog(kind == "portals" and "portal_sale" or "consumable_sale", player, amount, detail)
+    WTB.Print("Recorded " .. WTB.FormatMoney(amount) .. " from "
+        .. WTB.ShortName(player) .. " (" .. (kind == "portals" and "portal" or "consumables") .. ").")
+    RefreshUI()
+end
+
+function WTB.RecordExpense(amount, detail)
+    if not amount or amount <= 0 then return end
+    WTB.db.totals.expenses = WTB.db.totals.expenses + amount
+    WTB.AddLog("expense", nil, amount, detail)
+    RefreshUI()
+end
+
+function WTB.ResetData()
+    WTB.db.totals.portals = 0
+    WTB.db.totals.consumables = 0
+    WTB.db.totals.expenses = 0
+    WTB.db.log = {}
+    WTB.Print("Totals and log reset.")
+    RefreshUI()
+end
+
+function WTB.InvitePlayer(name)
+    if C_PartyInfo and C_PartyInfo.InviteUnit then
+        C_PartyInfo.InviteUnit(name)
+    elseif InviteUnit then
+        InviteUnit(name)
+    elseif InviteToGroup then
+        InviteToGroup(name)
+    else
+        WTB.Print("Could not find the invite function. Invite " .. WTB.ShortName(name) .. " manually.")
+        return false
+    end
+    invitedCustomers[WTB.ShortName(name)] = GetTime()
+    return true
 end
 
 -- Turns a message into padded lowercase words: "WTB port to IF!"
@@ -57,13 +182,12 @@ local function Normalize(message)
     text = string.gsub(text, "%s+", " ")
     return " " .. text .. " "
 end
+WTB.Normalize = Normalize
 
-local function IsPortRequest(message)
-    local text = Normalize(message)
-    if not string.find(text, " wtb ", 1, true) then return false end
-    if string.find(text, " port ", 1, true) then return true end
-    if string.find(text, " ports ", 1, true) then return true end
-    if string.find(text, " portal ", 1, true) then return true end
+local function HasWord(text, words)
+    for _, word in ipairs(words) do
+        if string.find(text, " " .. word .. " ", 1, true) then return true end
+    end
     return false
 end
 
@@ -90,227 +214,343 @@ local function FindDestination(message)
     return nil
 end
 
-local function InvitePlayer(name)
-    if C_PartyInfo and C_PartyInfo.InviteUnit then
-        C_PartyInfo.InviteUnit(name)
-    elseif InviteUnit then
-        InviteUnit(name)
-    elseif InviteToGroup then
-        InviteToGroup(name)
-    else
-        Print("Could not find the invite function. Invite " .. ShortName(name) .. " manually.")
-        return false
+-- Returns "portal", "consumable", or nil.
+local function ClassifyRequest(message)
+    local text = Normalize(message)
+    if not HasWord(text, { "wtb", "buying", "lf", "need" }) then return nil end
+    if HasWord(text, { "port", "ports", "portal", "portals" }) then
+        return "portal"
     end
-    return true
-end
-
-local function SetTextureColor(texture, color)
-    texture:SetColorTexture(color[1], color[2], color[3], color[4])
-end
-
-local function AddBackground(parent, color)
-    local bg = parent:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    SetTextureColor(bg, color)
-    return bg
-end
-
-local function AddBorder(parent, color)
-    local thickness = 2
-    local edges = {
-        { "TOPLEFT", "TOPRIGHT", 0, thickness },
-        { "BOTTOMLEFT", "BOTTOMRIGHT", 0, thickness },
-        { "TOPLEFT", "BOTTOMLEFT", thickness, 0 },
-        { "TOPRIGHT", "BOTTOMRIGHT", thickness, 0 },
-    }
-    for _, edge in ipairs(edges) do
-        local tex = parent:CreateTexture(nil, "BORDER")
-        tex:SetPoint(edge[1], parent, edge[1], 0, 0)
-        tex:SetPoint(edge[2], parent, edge[2], 0, 0)
-        if edge[3] > 0 then tex:SetWidth(edge[3]) end
-        if edge[4] > 0 then tex:SetHeight(edge[4]) end
-        SetTextureColor(tex, color)
+    if HasWord(text, { "water", "food", "conjured", "bread" }) then
+        return "consumable"
     end
+    return nil
 end
 
-local function CreateButton(parent, text, width, height)
-    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-    button:SetSize(width, height)
-    button:SetText(text)
-    return button
-end
-
-local ShowNext -- forward declaration
-
-local function FinishCurrent()
-    current = nil
-    if popup then popup:Hide() end
-    ShowNext()
-end
-
-local function BuildPopup()
-    if popup then return popup end
-
-    local frame = CreateFrame("Frame", "WTBMagePopup", UIParent)
-    frame:SetSize(340, 190)
-    frame:SetFrameStrata("DIALOG")
-    frame:SetMovable(true)
-    frame:EnableMouse(true)
-    frame:RegisterForDrag("LeftButton")
-    frame:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    frame:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        local point, _, relativePoint, x, y = self:GetPoint()
-        if WTB.db then
-            WTB.db.point = { point = point, relativePoint = relativePoint, x = x, y = y }
+local function GuildZoneFor(name)
+    if not (IsInGuild and IsInGuild()) then return nil end
+    if not (GetNumGuildMembers and GetGuildRosterInfo) then return nil end
+    local short = WTB.ShortName(name)
+    for i = 1, GetNumGuildMembers() do
+        local memberName, _, _, _, _, zone = GetGuildRosterInfo(i)
+        if memberName and WTB.ShortName(memberName) == short and zone and zone ~= "" then
+            return zone
         end
-    end)
-    frame:SetScript("OnUpdate", function(self)
-        if not current then return end
-        local remaining = math.ceil(popupExpiresAt - GetTime())
-        if remaining <= 0 then
-            Print("Request from " .. ShortName(current.name) .. " expired.")
-            FinishCurrent()
-        elseif self.timerText then
-            self.timerText:SetText("Expires in " .. remaining .. "s")
+    end
+    return nil
+end
+
+-- Best location we can know without an automated /who, which the client
+-- does not allow addons to send. The popup has a Who button for the rest.
+local function GuessLocation(event, channelName, author)
+    if event == "CHAT_MSG_SAY" or event == "CHAT_MSG_YELL" then
+        return "Nearby (heard in " .. (event == "CHAT_MSG_SAY" and "Say" or "Yell") .. ")"
+    end
+    if event == "CHAT_MSG_CHANNEL" and channelName then
+        local zone = string.match(channelName, "%-%s*(.+)$")
+        local lower = string.lower(channelName)
+        if string.find(lower, "general", 1, true) and zone then
+            return zone
         end
-    end)
-    AddBackground(frame, COLORS.bg)
-    AddBorder(frame, COLORS.gold)
-
-    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOP", frame, "TOP", 0, -14)
-    title:SetText("WTB Port")
-    title:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
-
-    local question = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    question:SetPoint("TOP", title, "BOTTOM", 0, -10)
-    question:SetWidth(310)
-    question:SetJustifyH("CENTER")
-    frame.questionText = question
-
-    local detail = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    detail:SetPoint("TOP", question, "BOTTOM", 0, -8)
-    detail:SetWidth(310)
-    detail:SetJustifyH("CENTER")
-    frame.detailText = detail
-
-    local message = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    message:SetPoint("TOP", detail, "BOTTOM", 0, -6)
-    message:SetWidth(310)
-    message:SetJustifyH("CENTER")
-    frame.messageText = message
-
-    local inviteButton = CreateButton(frame, "Invite", 130, 28)
-    inviteButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 24, 34)
-    inviteButton:SetScript("OnClick", function()
-        if not current then return end
-        local name = current.name
-        if InvitePlayer(name) then
-            Print("Invited " .. ShortName(name) .. ".")
+        if string.find(lower, "trade", 1, true) then
+            return "In a city (Trade chat)"
         end
-        FinishCurrent()
-    end)
-
-    local dismissButton = CreateButton(frame, "Dismiss", 130, 28)
-    dismissButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -24, 34)
-    dismissButton:SetScript("OnClick", function()
-        FinishCurrent()
-    end)
-
-    local timer = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    timer:SetPoint("BOTTOM", frame, "BOTTOM", 0, 12)
-    frame.timerText = timer
-
-    local queueText = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    queueText:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -12, 12)
-    frame.queueText = queueText
-
-    frame:Hide()
-    popup = frame
-    return frame
+        if zone then return zone end
+    end
+    local guildZone = GuildZoneFor(author)
+    if guildZone then return guildZone end
+    return "Unknown"
 end
 
-local function PositionPopup(frame)
-    frame:ClearAllPoints()
-    local saved = WTB.db and WTB.db.point
-    if saved and saved.point then
-        frame:SetPoint(saved.point, UIParent, saved.relativePoint or saved.point, saved.x or 0, saved.y or 0)
-    else
-        frame:SetPoint("CENTER", UIParent, "CENTER", 0, 160)
-    end
+function WTB.ShowNext()
+    if WTB.current or #WTB.queue == 0 then return end
+    WTB.current = table.remove(WTB.queue, 1)
+    WTB.current.expiresAt = GetTime() + WTB.POPUP_TIMEOUT
+    if WTB.UI and WTB.UI.ShowPopup then WTB.UI.ShowPopup() end
 end
 
-ShowNext = function()
-    if current or #queue == 0 then return end
-    current = table.remove(queue, 1)
-    popupExpiresAt = GetTime() + POPUP_TIMEOUT
-
-    local frame = BuildPopup()
-    PositionPopup(frame)
-    frame.questionText:SetText("Invite " .. ShortName(current.name) .. "?")
-
-    local detail = current.channel or "Chat"
-    if current.destination then
-        detail = detail .. "  |  Port to " .. current.destination
-    end
-    frame.detailText:SetText(detail)
-    frame.messageText:SetText('"' .. (current.message or "") .. '"')
-    if #queue > 0 then
-        frame.queueText:SetText(#queue .. " more waiting")
-    else
-        frame.queueText:SetText("")
-    end
-    frame.timerText:SetText("Expires in " .. POPUP_TIMEOUT .. "s")
-    frame:Show()
-
-    if WTB.db and WTB.db.sound then
-        -- Ready-check style alert; pcall in case the sound id differs.
-        pcall(PlaySound, 8959)
-    end
+function WTB.FinishCurrent()
+    WTB.current = nil
+    if WTB.UI and WTB.UI.HidePopup then WTB.UI.HidePopup() end
+    WTB.ShowNext()
+    if WTB.UI and WTB.UI.RefreshPopupQueue then WTB.UI.RefreshPopupQueue() end
 end
 
-local function QueueRequest(name, message, channel, force)
-    if not name or name == "" then return end
-
+function WTB.QueueRequest(request, force)
+    if not request.name or request.name == "" then return end
     local now = GetTime()
-    if not force and recent[name] and (now - recent[name]) < DEDUPE_WINDOW then return end
-    for _, pending in ipairs(queue) do
-        if pending.name == name then return end
+    if not force and recent[request.name] and (now - recent[request.name]) < DEDUPE_WINDOW then
+        return
     end
-    if current and current.name == name then return end
-    recent[name] = now
+    for _, pending in ipairs(WTB.queue) do
+        if pending.name == request.name then return end
+    end
+    if WTB.current and WTB.current.name == request.name then return end
+    recent[request.name] = now
+    table.insert(WTB.queue, request)
+    WTB.ShowNext()
+    if WTB.UI and WTB.UI.RefreshPopupQueue then WTB.UI.RefreshPopupQueue() end
+end
 
-    table.insert(queue, {
-        name = name,
-        message = message,
-        channel = channel,
-        destination = FindDestination(message),
-    })
-    ShowNext()
-    -- If a popup is already open, refresh its waiting count.
-    if popup and popup:IsShown() and current then
-        if #queue > 0 then
-            popup.queueText:SetText(#queue .. " more waiting")
+function WTB.Announce()
+    local totals = WTB.Totals()
+    local message = "WTB Mage earnings: " .. WTB.FormatMoney(totals.gross)
+        .. " total (" .. WTB.FormatMoney(totals.portals) .. " portals, "
+        .. WTB.FormatMoney(totals.consumables) .. " consumables), "
+        .. WTB.FormatMoney(totals.net) .. " net after rune expenses."
+    local channel = WTB.db.announceChannel or "Say"
+
+    if channel == "Say" then
+        SendChatMessage(message, "SAY")
+    elseif channel == "Yell" then
+        SendChatMessage(message, "YELL")
+    elseif channel == "Guild" then
+        if IsInGuild and IsInGuild() then
+            SendChatMessage(message, "GUILD")
         else
-            popup.queueText:SetText("")
+            WTB.Print("You are not in a guild.")
+        end
+    elseif channel == "Party" then
+        if IsInGroup and IsInGroup() then
+            SendChatMessage(message, "PARTY")
+        else
+            WTB.Print("You are not in a party.")
+        end
+    elseif channel == "Raid" then
+        if IsInRaid and IsInRaid() then
+            SendChatMessage(message, "RAID")
+        else
+            WTB.Print("You are not in a raid.")
+        end
+    elseif channel == "Trade" or channel == "General" then
+        local wanted = string.lower(channel)
+        local foundId = nil
+        if GetChannelList then
+            local list = { GetChannelList() }
+            for i = 1, #list, 3 do
+                local id, name = list[i], list[i + 1]
+                if id and name and string.find(string.lower(name), wanted, 1, true) then
+                    foundId = id
+                    break
+                end
+            end
+        end
+        if foundId then
+            SendChatMessage(message, "CHANNEL", nil, foundId)
+        else
+            WTB.Print("You are not in a " .. channel .. " channel right now.")
         end
     end
 end
+
+-- Trade tracking. A completed trade where the other player gave money is a
+-- sale: consumables if conjured items were in our side of the trade,
+-- otherwise a portal sale.
+local function SnapshotTrade()
+    if not tradeState then tradeState = {} end
+    local partner = UnitName and UnitName("NPC")
+    if partner then tradeState.partner = partner end
+    tradeState.targetMoney = (GetTargetTradeMoney and GetTargetTradeMoney()) or 0
+    tradeState.playerMoney = (GetPlayerTradeMoney and GetPlayerTradeMoney()) or 0
+    tradeState.conjured = {}
+    tradeState.itemsGiven = {}
+    if GetTradePlayerItemInfo then
+        for i = 1, 7 do
+            local itemName, _, numItems = GetTradePlayerItemInfo(i)
+            if itemName then
+                local label = itemName
+                if numItems and numItems > 1 then label = label .. " x" .. numItems end
+                table.insert(tradeState.itemsGiven, label)
+                if string.find(string.lower(itemName), "conjured", 1, true) then
+                    table.insert(tradeState.conjured, label)
+                end
+            end
+        end
+    end
+end
+
+local function RecordCompletedTrade(state)
+    if not state or not state.accepted then return end
+    local net = (state.targetMoney or 0) - (state.playerMoney or 0)
+    if net <= 0 then return end
+    local partner = state.partner or "Unknown"
+    -- Do not count unrelated gold trades (for example, a friend sending you
+    -- gold) when monitoring is off and nothing ties the trade to a sale.
+    local invitedAt = invitedCustomers[WTB.ShortName(partner)]
+    local tiedToSale = (state.conjured and #state.conjured > 0)
+        or (invitedAt and (GetTime() - invitedAt) < 1800)
+        or (lastPortalCast and (GetTime() - lastPortalCast.time) < 600)
+    if not WTB.db.enabled and not tiedToSale then return end
+    if state.conjured and #state.conjured > 0 then
+        WTB.RecordSale("consumables", partner, net,
+            "Traded " .. table.concat(state.conjured, ", "))
+    else
+        local detail = "Trade"
+        if invitedAt and (GetTime() - invitedAt) < 1800 then
+            detail = "Trade after invite"
+        end
+        if lastPortalCast and (GetTime() - lastPortalCast.time) < 600 then
+            detail = detail .. ", portal to " .. lastPortalCast.destination
+        end
+        if state.itemsGiven and #state.itemsGiven > 0 then
+            detail = detail .. ", gave " .. table.concat(state.itemsGiven, ", ")
+        end
+        WTB.RecordSale("portals", partner, net, detail)
+    end
+end
+
+local function RuneCount()
+    if C_Item and C_Item.GetItemCount then
+        return C_Item.GetItemCount(RUNE_OF_PORTALS_ID) or 0
+    end
+    if GetItemCount then
+        return GetItemCount(RUNE_OF_PORTALS_ID) or 0
+    end
+    return 0
+end
+
+local function SpellName(spellID)
+    if not spellID then return nil end
+    if C_Spell and C_Spell.GetSpellInfo then
+        local info = C_Spell.GetSpellInfo(spellID)
+        if info and info.name then return info.name end
+    end
+    if GetSpellInfo then
+        return (GetSpellInfo(spellID))
+    end
+    return nil
+end
+
+local function PortalDestination(spellID)
+    local name = SpellName(spellID)
+    if not name then return nil end
+    return string.match(name, "^Portal:%s*(.+)$")
+end
+
+local function After(delay, func)
+    if C_Timer and C_Timer.After then
+        C_Timer.After(delay, func)
+    else
+        func()
+    end
+end
+
+-- When buying Rune of Portals from a vendor, remember what each one cost.
+local function ScanMerchant()
+    merchantState = { runeCount = RuneCount(), runePrice = nil }
+    if not (GetMerchantNumItems and GetMerchantItemInfo) then return end
+    for i = 1, GetMerchantNumItems() do
+        local link = GetMerchantItemLink and GetMerchantItemLink(i)
+        local itemID = link and tonumber(string.match(link, "item:(%d+)"))
+        local itemName, _, price, quantity = GetMerchantItemInfo(i)
+        if itemID == RUNE_OF_PORTALS_ID or itemName == "Rune of Portals" then
+            quantity = quantity or 1
+            if price and quantity > 0 then
+                merchantState.runePrice = math.floor(price / quantity)
+            end
+        end
+    end
+end
+
+local function CheckMerchantPurchase()
+    if not merchantState then return end
+    local count = RuneCount()
+    if count > merchantState.runeCount and merchantState.runePrice then
+        if WTB.db.reagentCost ~= merchantState.runePrice then
+            WTB.db.reagentCost = merchantState.runePrice
+            WTB.Print("Recorded Rune of Portals cost: "
+                .. WTB.FormatMoney(merchantState.runePrice) .. " each.")
+            RefreshUI()
+        end
+    end
+    merchantState.runeCount = count
+end
+
+local CHANNEL_KEYS = {
+    CHAT_MSG_SAY = "say",
+    CHAT_MSG_YELL = "yell",
+    CHAT_MSG_GUILD = "guild",
+    CHAT_MSG_PARTY = "party",
+    CHAT_MSG_PARTY_LEADER = "party",
+    CHAT_MSG_RAID = "raid",
+    CHAT_MSG_RAID_LEADER = "raid",
+    CHAT_MSG_WHISPER = "whisper",
+}
 
 local CHANNEL_LABELS = {
     CHAT_MSG_SAY = "Say",
     CHAT_MSG_YELL = "Yell",
+    CHAT_MSG_GUILD = "Guild",
+    CHAT_MSG_PARTY = "Party",
+    CHAT_MSG_PARTY_LEADER = "Party",
+    CHAT_MSG_RAID = "Raid",
+    CHAT_MSG_RAID_LEADER = "Raid",
     CHAT_MSG_WHISPER = "Whisper",
 }
 
+local function ChannelKeyFor(event, channelName)
+    if event ~= "CHAT_MSG_CHANNEL" then
+        return CHANNEL_KEYS[event], CHANNEL_LABELS[event]
+    end
+    local label = channelName or "Channel"
+    label = string.gsub(label, "^%d+%.%s*", "")
+    local lower = string.lower(label)
+    if string.find(lower, "general", 1, true) then return "general", label end
+    if string.find(lower, "trade", 1, true) then return "trade", label end
+    return "other", label
+end
+
+local function HandleChat(event, message, author, channelName, authorGUID)
+    if not WTB.db or not WTB.db.enabled then return end
+    if not WTB.IsMage() then return end
+    if authorGUID and UnitGUID and authorGUID == UnitGUID("player") then return end
+    if author and WTB.ShortName(author) == UnitName("player") then return end
+
+    local key, label = ChannelKeyFor(event, channelName)
+    if not key or not WTB.db.channels[key] then return end
+
+    -- Auto-invite on a whispered keyword, for example "inv".
+    if event == "CHAT_MSG_WHISPER" and WTB.db.autoInvite then
+        local keyword = Normalize(WTB.db.autoInviteKeyword or "")
+        keyword = string.gsub(keyword, "^%s*(.-)%s*$", "%1")
+        if keyword ~= "" and string.find(Normalize(message), " " .. keyword .. " ", 1, true) then
+            if WTB.InvitePlayer(author) then
+                WTB.Print("Auto-invited " .. WTB.ShortName(author) .. " (whispered \""
+                    .. WTB.db.autoInviteKeyword .. "\").")
+            end
+            return
+        end
+    end
+
+    local requestType = ClassifyRequest(message)
+    if not requestType then return end
+
+    WTB.QueueRequest({
+        name = author,
+        message = message,
+        channel = label,
+        requestType = requestType,
+        destination = requestType == "portal" and FindDestination(message) or nil,
+        location = GuessLocation(event, channelName, author),
+    })
+end
+
 local frame = CreateFrame("Frame")
-frame:RegisterEvent("ADDON_LOADED")
-frame:RegisterEvent("PLAYER_LOGIN")
-frame:RegisterEvent("CHAT_MSG_SAY")
-frame:RegisterEvent("CHAT_MSG_YELL")
-frame:RegisterEvent("CHAT_MSG_CHANNEL")
-frame:RegisterEvent("CHAT_MSG_WHISPER")
+local events = {
+    "ADDON_LOADED", "PLAYER_LOGIN",
+    "CHAT_MSG_SAY", "CHAT_MSG_YELL", "CHAT_MSG_GUILD",
+    "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER",
+    "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER",
+    "CHAT_MSG_CHANNEL", "CHAT_MSG_WHISPER",
+    "TRADE_SHOW", "TRADE_CLOSED", "TRADE_ACCEPT_UPDATE",
+    "TRADE_MONEY_CHANGED", "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED",
+    "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_SUCCEEDED",
+    "MERCHANT_SHOW", "MERCHANT_CLOSED", "BAG_UPDATE",
+}
+for _, event in ipairs(events) do
+    frame:RegisterEvent(event)
+end
+
 frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, _, _, _, _, _, _, _, arg12)
     if event == "ADDON_LOADED" then
         if arg1 == ADDON_NAME then
@@ -322,57 +562,120 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg4, _, _, _, _
     end
 
     if event == "PLAYER_LOGIN" then
-        if IsMage() then
-            Print("loaded. Watching chat for WTB port. Type /wtbmage for options.")
+        if WTB.IsMage() then
+            WTB.Print("loaded. Type /wtb to open. Monitoring is "
+                .. (WTB.db.enabled and "on" or "off") .. ".")
         else
-            Print("loaded. Chat watching only runs on Mage characters. Type /wtbmage test to preview the popup.")
+            WTB.Print("loaded. Chat watching and sale tracking only run on Mage characters. Type /wtb to open.")
         end
         return
     end
 
-    -- Chat events: arg1 = message, arg2 = author, arg4 = channel name,
-    -- arg12 = author GUID.
-    if not WTB.db or not WTB.db.enabled then return end
-    if not IsMage() then return end
-    if arg12 and UnitGUID and arg12 == UnitGUID("player") then return end
-    if arg2 and ShortName(arg2) == UnitName("player") then return end
-    if not IsPortRequest(arg1) then return end
-
-    local channel = CHANNEL_LABELS[event]
-    if event == "CHAT_MSG_CHANNEL" then
-        channel = arg4 or "Channel"
-        -- Channel names arrive like "2. Trade - City"; keep them readable.
-        channel = string.gsub(channel, "^%d+%.%s*", "")
+    if string.sub(event, 1, 9) == "CHAT_MSG_" then
+        HandleChat(event, arg1, arg2, arg4, arg12)
+        return
     end
-    QueueRequest(arg2, arg1, channel)
+
+    if not WTB.IsMage() then return end
+
+    if event == "TRADE_SHOW" then
+        tradeState = {}
+        SnapshotTrade()
+    elseif event == "TRADE_MONEY_CHANGED"
+        or event == "TRADE_PLAYER_ITEM_CHANGED"
+        or event == "TRADE_TARGET_ITEM_CHANGED" then
+        SnapshotTrade()
+    elseif event == "TRADE_ACCEPT_UPDATE" then
+        SnapshotTrade()
+        if arg1 == 1 and arg2 == 1 and tradeState then
+            tradeState.accepted = true
+        end
+    elseif event == "TRADE_CLOSED" then
+        local state = tradeState
+        tradeState = nil
+        RecordCompletedTrade(state)
+    elseif event == "UNIT_SPELLCAST_START" then
+        if arg1 == "player" then
+            local destination = PortalDestination(arg3)
+            if destination then
+                pendingCast = { destination = destination, runeCount = RuneCount() }
+            end
+        end
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if arg1 == "player" then
+            local destination = PortalDestination(arg3)
+            if destination then
+                lastPortalCast = { destination = destination, time = GetTime() }
+                WTB.AddLog("portal_cast", nil, 0, "Portal to " .. destination)
+                local cast = pendingCast
+                pendingCast = nil
+                After(0.3, function()
+                    local usedRune = true
+                    if cast and RuneCount() >= cast.runeCount then
+                        -- Rune count did not drop, for example a talent
+                        -- removed the reagent cost. No expense.
+                        usedRune = false
+                    end
+                    -- Only charge the business for runes while monitoring
+                    -- is on, so free guild/friend portals do not skew net.
+                    if usedRune and WTB.db.enabled then
+                        WTB.RecordExpense(WTB.db.reagentCost,
+                            "Rune of Portals for portal to " .. destination)
+                    end
+                    RefreshUI()
+                end)
+            end
+        end
+    elseif event == "MERCHANT_SHOW" then
+        ScanMerchant()
+    elseif event == "MERCHANT_CLOSED" then
+        merchantState = nil
+    elseif event == "BAG_UPDATE" then
+        CheckMerchantPurchase()
+    end
 end)
 
-SLASH_WTBMAGE1 = "/wtbmage"
-SLASH_WTBMAGE2 = "/wtbport"
+SLASH_WTBMAGE1 = "/wtb"
+SLASH_WTBMAGE2 = "/wtbmage"
+SLASH_WTBMAGE3 = "/wtbport"
 SlashCmdList["WTBMAGE"] = function(input)
     local command = string.lower(string.gsub(input or "", "^%s*(.-)%s*$", "%1"))
-    if command == "test" then
-        QueueRequest("Testplayer", "WTB port to Ironforge, paying well", "Trade", true)
+    if command == "" then
+        if WTB.UI and WTB.UI.ToggleMain then WTB.UI.ToggleMain() end
+    elseif command == "test" then
+        WTB.QueueRequest({
+            name = "Testplayer",
+            message = "WTB port to Ironforge, paying well",
+            channel = "Trade - Ironforge",
+            requestType = "portal",
+            destination = "Ironforge",
+            location = "In a city (Trade chat)",
+        }, true)
     elseif command == "on" then
         WTB.db.enabled = true
-        Print("Chat watching is on.")
+        WTB.Print("Monitoring is on.")
+        RefreshUI()
     elseif command == "off" then
         WTB.db.enabled = false
-        Print("Chat watching is off.")
-    elseif command == "sound on" then
-        WTB.db.sound = true
-        Print("Alert sound is on.")
-    elseif command == "sound off" then
-        WTB.db.sound = false
-        Print("Alert sound is off.")
-    elseif command == "reset" then
-        WTB.db.point = nil
-        if popup then PositionPopup(popup) end
-        Print("Popup position reset.")
+        WTB.Print("Monitoring is off.")
+        RefreshUI()
+    elseif command == "log" then
+        if WTB.UI and WTB.UI.ToggleLog then WTB.UI.ToggleLog() end
+    elseif command == "announce" then
+        WTB.Announce()
+    elseif string.sub(command, 1, 4) == "add " then
+        -- /wtb add portal 1g   or   /wtb add consumables 50s
+        local kind, amountText = string.match(command, "^add%s+(%a+)%s+(.+)$")
+        local amount = WTB.ParseMoney(amountText)
+        if (kind == "portal" or kind == "portals") and amount then
+            WTB.RecordSale("portals", "Manual entry", amount, "Added with /wtb add")
+        elseif (kind == "consumable" or kind == "consumables") and amount then
+            WTB.RecordSale("consumables", "Manual entry", amount, "Added with /wtb add")
+        else
+            WTB.Print("Usage: /wtb add portal 1g, or /wtb add consumables 50s")
+        end
     else
-        Print("Version " .. WTB.version
-            .. ". Watching: " .. (WTB.db.enabled and "on" or "off")
-            .. ", sound: " .. (WTB.db.sound and "on" or "off")
-            .. ". Commands: test, on, off, sound on, sound off, reset.")
+        WTB.Print("Version " .. WTB.version
+            .. ". /wtb opens the window. Commands: test, on, off, log, announce, add portal 1g, add consumables 50s.")
     end
 end

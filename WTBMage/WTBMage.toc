@@ -1,8 +1,9 @@
 ## Interface: 16001
 ## Title: WTB Mage
-## Notes: Popup confirmation to invite players who say WTB port in chat.
+## Notes: Invite popup for WTB port and consumable requests, with sales, expenses, and a transaction log.
 ## Author: Kristyl
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: WTBMageDB
 
 Core.lua
+UI.lua
